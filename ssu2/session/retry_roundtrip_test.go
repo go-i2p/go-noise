@@ -221,3 +221,115 @@ func TestInitiatorRetryRoundTrip_AcceptedByResponder(t *testing.T) {
 	case <-time.After(3 * time.Second):
 	}
 }
+
+// TestInitiatorRetryLoop_SecondRetryNotDiscarded is the regression oracle for the
+// single-shot Retry defect: when i2pd answers the token-bearing SessionRequest
+// with a SECOND Retry (rotated token), the initiator must re-extract the new
+// token and resend rather than discarding the second Retry as a stale packet.
+//
+// Before the fix, handleRetryResponse's post-Retry receive accepted only
+// SessionCreated, so the second Retry hit the matchesAny guard, was logged as
+// "discarding stale packet of unexpected type got_type=9", and the handshake
+// stalled into "failed to receive SessionCreated after Retry: handshake timeout
+// after 3 retransmits".
+func TestInitiatorRetryLoop_SecondRetryNotDiscarded(t *testing.T) {
+	initConn, _, initPriv, _, _, respPub := setupConnPair(t)
+
+	responderIntroKey := make([]byte, wire.HeaderKeySize)
+	rk, err := noise.DH25519.GenerateKeypair(nil)
+	require.NoError(t, err)
+	copy(responderIntroKey, rk.Private)
+
+	config := createTestConfig(t)
+	config.IntroKey = make([]byte, wire.HeaderKeySize)
+	ik, err := noise.DH25519.GenerateKeypair(nil)
+	require.NoError(t, err)
+	copy(config.IntroKey, ik.Private)
+	config.RemoteIntroKey = make([]byte, wire.HeaderKeySize)
+	copy(config.RemoteIntroKey, responderIntroKey)
+	config.RemoteStaticKey = respPub
+
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9001}
+	conn, err := NewSSU2Conn(initConn, remoteAddr, config, true, initPriv, respPub)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Initial SessionRequest (token=0); capture conn IDs from its header.
+	initial, err := conn.sendSessionRequest()
+	require.NoError(t, err)
+	select {
+	case <-initConn.writeChan:
+	case <-time.After(time.Second):
+		t.Fatal("initial SessionRequest was not sent")
+	}
+	initDestConnID := initial.Header[0:8]
+	initSrcConnID := initial.Header[16:24]
+
+	// First Retry (token T1) -> handleRetryResponse.
+	tokenT1 := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+	retry1, _ := buildCapturedI2pdRetry(t, responderIntroKey, initSrcConnID, initDestConnID, tokenT1, remoteAddr.IP, uint16(remoteAddr.Port))
+	deob1 := make([]byte, len(retry1))
+	copy(deob1, retry1)
+	rp1, err := wire.NewHeaderProtectorFromIntroKey(responderIntroKey, wire.HeaderTypeRetry)
+	require.NoError(t, err)
+	require.NoError(t, rp1.DecryptHeaderForPacket(deob1))
+	retry1Packet := &SSU2Packet{}
+	require.NoError(t, retry1Packet.Deserialize(deob1))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.handleRetryResponse(ctx, retry1Packet)
+		done <- err
+	}()
+
+	// First tokened SessionRequest must carry T1.
+	sessReqProtector, err := wire.NewHeaderProtectorFromIntroKey(responderIntroKey, wire.HeaderTypeSessionRequest)
+	require.NoError(t, err)
+
+	readTokenedRequest := func(wantToken []byte) {
+		t.Helper()
+		var wp []byte
+		select {
+		case w := <-initConn.writeChan:
+			wp = w.data
+		case <-time.After(3 * time.Second):
+			t.Fatal("no tokened SessionRequest was sent")
+		}
+		require.NoError(t, sessReqProtector.DecryptHeaderForPacket(wp))
+		p := &SSU2Packet{}
+		require.NoError(t, p.Deserialize(wp))
+		require.Equal(t, MessageTypeSessionRequest, p.MessageType)
+		require.GreaterOrEqual(t, len(p.Header), 32)
+		require.Equal(t, wantToken, p.Header[24:32], "tokened SessionRequest must carry the expected token")
+	}
+	readTokenedRequest(tokenT1)
+
+	// Second Retry (rotated token T2): push it onto recvQueue as if the responder
+	// re-Retried. The fix must consume it (not discard it) and resend with T2.
+	tokenT2 := []byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02}
+	retry2, _ := buildCapturedI2pdRetry(t, responderIntroKey, initSrcConnID, initDestConnID, tokenT2, remoteAddr.IP, uint16(remoteAddr.Port))
+	deob2 := make([]byte, len(retry2))
+	copy(deob2, retry2)
+	rp2, err := wire.NewHeaderProtectorFromIntroKey(responderIntroKey, wire.HeaderTypeRetry)
+	require.NoError(t, err)
+	require.NoError(t, rp2.DecryptHeaderForPacket(deob2))
+	retry2Packet := &SSU2Packet{}
+	require.NoError(t, retry2Packet.Deserialize(deob2))
+	require.Equal(t, MessageTypeRetry, retry2Packet.MessageType)
+	conn.recvQueue <- retry2Packet
+
+	// Second tokened SessionRequest must carry the ROTATED token T2.
+	readTokenedRequest(tokenT2)
+
+	// Now answer with SessionCreated so handleRetryResponse returns cleanly.
+	// We don't build a full valid SessionCreated; closing the conn unblocks the
+	// receive, and we only assert the loop resent with T2 above.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handleRetryResponse did not return after context cancellation")
+	}
+}
