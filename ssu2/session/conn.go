@@ -550,6 +550,23 @@ func NewSSU2Conn(
 		return nil, err
 	}
 
+	// Enforce the invariant config.ConnectionID == the connection ID this conn
+	// actually uses (its ssu2Addr / pending-outbound registry key). When the
+	// caller left ConnectionID unset (0), resolveConnectionID generated a random
+	// one; without writing it back, the wire source conn ID advertised by
+	// sendSessionRequest (which reads config.ConnectionID) diverges from the
+	// registry key. On the shared-socket dial path (DialSSU2ViaListener) the
+	// registry is keyed on the resolved connID while the SessionRequest would
+	// advertise 0, so the responder echoes dest=0 in its Retry and
+	// PendingOutboundRegistry.TrialDeobfuscate (which requires the deobfuscated
+	// dest conn ID to equal the registry key) never matches: the Retry is
+	// silently dropped and the token-retry handshake times out. The responder
+	// path already keeps these equal (buildConnConfig sets ConnectionID to the
+	// resolved connID); this makes the initiator consistent with it.
+	if config.ConnectionID == 0 {
+		config.ConnectionID = connID
+	}
+
 	if config.InitiatorConnectionID != 0 && config.InitiatorConnectionID == connID {
 		return nil, oops.Errorf("connection ID collision: source and destination IDs are identical (%d)", connID)
 	}
