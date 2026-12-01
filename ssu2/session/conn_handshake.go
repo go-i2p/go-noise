@@ -343,12 +343,58 @@ func (h *SSU2Conn) awaitSessionCreated(ctx context.Context, sessionRequest *SSU2
 	return h.handleRetryResponse(ctx, response)
 }
 
-// handleRetryResponse processes a Retry response and resends the
-// SessionRequest with the extracted token.
-// handleRetryResponse processes a Retry response and resends the
-// SessionRequest with the extracted token.
+// maxRetryRounds bounds how many Retry messages the initiator will process in a
+// single handshake before giving up. ssu2.md §"Retry" allows a responder to issue
+// a fresh Retry (with a rotated token) when it rejects the token-bearing Session
+// Request, so a compliant initiator must re-process each one rather than treat a
+// second Retry as a stale packet. The bound is a DoS guard against a responder
+// that retries forever; the overall handshake deadline caps elapsed time
+// independently.
+const maxRetryRounds = 3
+
+// handleRetryResponse processes a Retry response and resends the SessionRequest
+// with the extracted token, looping if the responder returns another Retry.
+//
+// A responder may legitimately answer the token-bearing SessionRequest with a
+// second Retry (rotated token) when it rejects the first token. The post-Retry
+// receive therefore accepts both SessionCreated and Retry; on a further Retry we
+// re-extract the rotated token and resend, up to maxRetryRounds total.
 func (h *SSU2Conn) handleRetryResponse(ctx context.Context, response *SSU2Packet) (*SSU2Packet, error) {
-	flog("handleRetryResponse").Debug("Processing Retry and resending SessionRequest with token")
+	for round := 1; ; round++ {
+		sessionRequest, err := h.processRetryAndResend(response)
+		if err != nil {
+			return nil, err
+		}
+
+		// Accept SessionCreated OR another Retry. Accepting Retry here is the
+		// fix: previously only SessionCreated was expected, so a re-Retry hit
+		// the matchesAny guard in receiveHandshakeWithRetransmit and was
+		// discarded as a stale packet, stalling the handshake into a timeout.
+		reply, err := h.receiveHandshakeWithRetransmit(ctx, sessionRequest, h.handshakeWaitBudget(MessageTypeSessionRequest),
+			MessageTypeSessionCreated, MessageTypeRetry)
+		if err != nil {
+			return nil, oops.Wrapf(err, "failed to receive SessionCreated after Retry")
+		}
+		if reply.MessageType != MessageTypeRetry {
+			flog("handleRetryResponse", logger.Fields{"round": round}).Debug("Received SessionCreated after Retry")
+			return reply, nil
+		}
+
+		if round >= maxRetryRounds {
+			return nil, oops.Errorf("responder returned Retry %d times (max %d); token-bearing SessionRequest not accepted", round, maxRetryRounds)
+		}
+		flog("handleRetryResponse", logger.Fields{"round": round}).Debug("Received another Retry; re-extracting rotated token and resending")
+		response = reply
+	}
+}
+
+// processRetryAndResend handles a single Retry round: it validates the Retry's
+// destination connection ID, extracts the (possibly rotated) token, re-derives
+// the handshake header keys, and sends a fresh SessionRequest carrying the token.
+// It returns the SessionRequest packet so the caller can use it as the
+// retransmit template for the subsequent receive.
+func (h *SSU2Conn) processRetryAndResend(response *SSU2Packet) (*SSU2Packet, error) {
+	flog("processRetryAndResend").Debug("Processing Retry and resending SessionRequest with token")
 	// ERROR-2: The injection guard on the Retry dest connection ID must be
 	// unconditional. Skipping it when the header is short allows an attacker
 	// to inject a forged Retry (with a controlled token) by crafting a
@@ -388,13 +434,7 @@ func (h *SSU2Conn) handleRetryResponse(ctx context.Context, response *SSU2Packet
 	if err := h.sendPacketDirect(sessionRequest); err != nil {
 		return nil, oops.Wrapf(err, "failed to send SessionRequest with token")
 	}
-
-	created, err := h.receiveHandshakeWithRetransmit(ctx, sessionRequest, h.handshakeWaitBudget(MessageTypeSessionRequest),
-		MessageTypeSessionCreated)
-	if err != nil {
-		return nil, oops.Wrapf(err, "failed to receive SessionCreated after Retry")
-	}
-	return created, nil
+	return sessionRequest, nil
 }
 
 // installSessCreateHeaderKey installs the SessCreateHeader key into the
