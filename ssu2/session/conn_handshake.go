@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"sort"
 	"time"
@@ -370,7 +371,11 @@ func (h *SSU2Conn) handleRetryResponse(ctx context.Context, response *SSU2Packet
 		// fix: previously only SessionCreated was expected, so a re-Retry hit
 		// the matchesAny guard in receiveHandshakeWithRetransmit and was
 		// discarded as a stale packet, stalling the handshake into a timeout.
-		reply, err := h.receiveHandshakeWithRetransmit(ctx, sessionRequest, h.handshakeWaitBudget(MessageTypeSessionRequest),
+		//
+		// Use a tight retransmit ladder: i2pd caches the Retry token per
+		// endpoint for only 9s, so the tokened request must be (re)sent well
+		// inside that window or i2pd re-Retries with a fresh token.
+		reply, err := h.receiveHandshakeWithSchedule(ctx, postRetryRetransmitSchedule(), sessionRequest, h.handshakeWaitBudget(MessageTypeSessionRequest),
 			MessageTypeSessionCreated, MessageTypeRetry)
 		if err != nil {
 			return nil, oops.Wrapf(err, "failed to receive SessionCreated after Retry")
@@ -414,6 +419,12 @@ func (h *SSU2Conn) processRetryAndResend(response *SSU2Packet) (*SSU2Packet, err
 	if err != nil {
 		return nil, oops.Wrapf(err, "failed to extract Retry token")
 	}
+	// Instrumentation for i2pd interop: i2pd validates the echoed token against
+	// a per-endpoint cache (SSU2Session::ProcessSessionRequest: "token !=
+	// GetIncomingToken(endpoint) -> Retry"). Logging the exact token bytes we
+	// echo lets us tell a token-VALUE mismatch (i2pd re-Retries with a fresh
+	// token) from a payload-reject re-Retry (i2pd re-Retries with token=0).
+	flog("processRetryAndResend", logger.Fields{"token": fmt.Sprintf("%x", token)}).Debug("Echoing Retry token in tokened SessionRequest")
 
 	sessionRequest, err := h.handshakeHandler.CreateSessionRequestWithToken(
 		h.config.ConnectionID, h.initiatorDestConnID, token,
@@ -1402,6 +1413,19 @@ func retransmitSchedule(msgType uint8) []time.Duration {
 	return []time.Duration{1250 * time.Millisecond, 2500 * time.Millisecond, 5 * time.Second}
 }
 
+// postRetryRetransmitSchedule returns a tighter retransmit ladder for the
+// tokened SessionRequest sent after a Retry. i2pd (SSU2Server::GetIncomingToken)
+// caches the Retry token per endpoint for SSU2_TOKEN_EXPIRATION_TIMEOUT = 9s;
+// a retransmit that lands after that window is treated as a stale/zero token and
+// i2pd re-Retries with a fresh token. The default SessionRequest ladder
+// (1.25/2.5/5s) puts the third retransmit at ~8.75s, right at the expiry edge,
+// so we front-load the attempts: 0.5s, 1s, 2s (cumulative 3.5s) keeps every
+// attempt comfortably inside the token lifetime while still covering a lost
+// first send.
+func postRetryRetransmitSchedule() []time.Duration {
+	return []time.Duration{500 * time.Millisecond, 1 * time.Second, 2 * time.Second}
+}
+
 // retransmitWait returns the wait duration for the given attempt, capping at the remaining time.
 func retransmitWait(attempt int, intervals []time.Duration, remaining time.Duration) time.Duration {
 	flog("retransmitWait", logger.Fields{"attempt": attempt, "remaining": remaining}).Debug("Calculating wait duration")
@@ -1431,7 +1455,18 @@ func retransmitWait(attempt int, intervals []time.Duration, remaining time.Durat
 // a queue pre-filled with retransmitted SessionRequests from blocking receipt of
 // the subsequent SessionConfirmed.
 func (h *SSU2Conn) receiveHandshakeWithRetransmit(ctx context.Context, lastSent *SSU2Packet, totalTimeout time.Duration, expectedTypes ...uint8) (*SSU2Packet, error) {
-	intervals := retransmitSchedule(lastSent.MessageType)
+	return h.receiveHandshakeWithSchedule(ctx, retransmitSchedule(lastSent.MessageType), lastSent, totalTimeout, expectedTypes...)
+}
+
+// receiveHandshakeWithSchedule is receiveHandshakeWithRetransmit with an
+// explicit retransmit schedule. The post-Retry tokened SessionRequest uses a
+// tighter ladder than the default SessionRequest schedule: i2pd caches the
+// Retry token per endpoint for only SSU2_TOKEN_EXPIRATION_TIMEOUT (9s), so a
+// retransmit that drifts past that window arrives after the token expired and
+// i2pd re-Retries with a fresh token. The default 1.25/2.5/5s ladder puts the
+// third retransmit at ~8.75s, right at the edge; the fast ladder keeps every
+// attempt well inside the token lifetime.
+func (h *SSU2Conn) receiveHandshakeWithSchedule(ctx context.Context, intervals []time.Duration, lastSent *SSU2Packet, totalTimeout time.Duration, expectedTypes ...uint8) (*SSU2Packet, error) {
 	// Use the context deadline when available so that the total
 	// handshake budget is shared across all phases rather than each phase
 	// starting a fresh totalTimeout window.  If the caller (handshakeInitiator /
