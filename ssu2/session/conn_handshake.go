@@ -253,8 +253,13 @@ func (h *SSU2Conn) sessionRequestDestConnID() (uint64, error) {
 // notifySessCreateKey fires the sessCreateKeyNotifyCh (if set) with the
 // SessionCreated HeaderProtector built from the current SessCreateHeaderKey.
 // Called after installBothHeaderKeys so the key is guaranteed to be present
-// in headerProtector. Non-blocking: if the channel is full the send is dropped
-// (the listener reads it promptly; a full channel means it already got the key).
+// in headerProtector. It is called again from processRetryAndResend after a
+// Retry, because ResetForRetry rotates the ephemeral key and therefore changes
+// SessCreateHeaderKey; the listener must re-install the SessionCreated protector
+// with the new key or it will silently drop the responder's post-Retry
+// SessionCreated. Non-blocking: DialSSU2ViaListener drains the channel
+// continuously for the whole handshake, so a re-signal is picked up promptly and
+// the buffered channel never fills in practice.
 func (h *SSU2Conn) notifySessCreateKey() {
 	if h.sessCreateKeyNotifyCh == nil || h.headerProtector == nil {
 		return

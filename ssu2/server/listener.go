@@ -1245,7 +1245,22 @@ func (l *SSU2Listener) processTokenRequest(packet *SSU2Packet, remoteAddr *net.U
 		return err
 	}
 
-	// Validate the message's AEAD before responding.
+	// A Session Request is answered from header values alone. ssu2.md
+	// §"Session Request" -> §"Notes" places the token in header bytes 24-31 and
+	// the §"Packet Integrity" exception that permits answering before AEAD is
+	// scoped to the Session Request. Its payload is Noise-encrypted (not
+	// intro-key sealed), so intro-key AEAD verification and the payload DateTime
+	// skew check do not apply here — they belong to the Noise handshake, which
+	// runs only after the token is accepted. Answering a tokenless Session
+	// Request through the intro-key AEAD path would fail verification on every
+	// attempt and the responder would never emit the Retry, so a RequireRetry
+	// responder could never complete a handshake with a Noise-payload initiator.
+	// Issue the token straight from the header.
+	if packet.MessageType == MessageTypeSessionRequest {
+		return l.issueRetryToken(packet, remoteAddr)
+	}
+
+	// Token Request: validate the message's AEAD before responding.
 	//
 	// ssu2.md §"Packet Integrity": "Inbound packet handlers must always decrypt
 	// the ChaCha20 payload and validate the MAC before processing the message",
@@ -1297,6 +1312,15 @@ func (l *SSU2Listener) processTokenRequest(packet *SSU2Packet, remoteAddr *net.U
 		return errNoTokenPresent
 	}
 
+	return l.issueRetryToken(packet, remoteAddr)
+}
+
+// issueRetryToken applies the token-issuance admission gates and, if the caller
+// passes them, generates a token and sends a Retry. It is shared by the Token
+// Request path (after AEAD + skew validation) and the tokenless Session Request
+// path (answered from header values alone). The returned error is informational
+// and uses the NO_TOKEN_ISSUED code when a gate declined issuance.
+func (l *SSU2Listener) issueRetryToken(packet *SSU2Packet, remoteAddr *net.UDPAddr) error {
 	addrKey := remoteAddr.String()
 
 	// Gate 1 (Strategy 3): first-sight tracker. A brand-new address is

@@ -27,12 +27,16 @@ import (
 //     registration time — before the handshake starts and before a Retry
 //     packet can arrive — so the listener can route Retry packets immediately.
 //  2. SessCreateHeaderKey is derived inside sendSessionRequest.  The conn
-//     signals it via sessCreateKeyNotifyCh (capacity 1).  DialSSU2ViaListener
-//     waits for that signal and calls SetProtector before the responder can
-//     send SessionCreated (the responder can only reply after receiving the
-//     SessionRequest, which we send after signalling the key).
-//  3. Handshake runs in a background goroutine; DialSSU2ViaListener blocks
-//     on the key channel first, then on the goroutine result channel.
+//     signals it via sessCreateKeyNotifyCh.  DialSSU2ViaListener waits for that
+//     signal and calls SetProtector before the responder can send SessionCreated
+//     (the responder can only reply after receiving the SessionRequest, which we
+//     send after signalling the key).
+//  3. Handshake runs in a background goroutine.  DialSSU2ViaListener drains the
+//     key channel continuously until the handshake goroutine finishes, so a
+//     post-Retry SessCreateHeaderKey (which changes when ResetForRetry rotates
+//     the ephemeral key) re-installs the SessionCreated protector. Stopping the
+//     drain after the first key would leave the registry with a stale protector
+//     and silently drop the responder's post-Retry SessionCreated.
 //
 // Parameters:
 //   - ctx: Context for cancellation and timeout
@@ -130,8 +134,13 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 	}
 
 	// Arm the key notification channel so the handshake goroutine can signal
-	// when SessCreateHeaderKey is ready.
-	keyCh := make(chan *wire.HeaderProtector, 1)
+	// when SessCreateHeaderKey is ready. The buffer is wider than one because a
+	// Retry rotates the ephemeral key and processRetryAndResend re-signals a new
+	// protector; a capacity-1 channel could drop the post-Retry protector if the
+	// initial one had not been drained yet. The dial drains continuously and
+	// installs each protector in order, so the last one installed (the latest
+	// SessCreateHeaderKey) always wins.
+	keyCh := make(chan *wire.HeaderProtector, 4)
 	conn.SetListenerKeyNotify(keyCh)
 
 	// Run the handshake concurrently.  We must not block here: we need to
@@ -189,21 +198,64 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 		return conn, nil
 	}
 
-	// Key installed.  Now wait for the full handshake to complete.
-	if err := <-hsErrCh; err != nil {
-		l.pendingOutbound.Remove(sourceConnID)
-		conn.Close()
-		return nil, oops.Wrapf(err, "outbound SSU2 handshake via listener failed")
+	// Key installed.  Now wait for the full handshake to complete, while
+	// CONTINUING to drain keyCh and re-installing the SessionCreated protector.
+	//
+	// This drain is essential, not a nicety. When the responder answers our
+	// initial token=0 Session Request with a Retry, processRetryAndResend calls
+	// ResetForRetry, which recreates the Noise state with a FRESH ephemeral key.
+	// SessCreateHeaderKey is derived from the chaining key after message 1, which
+	// depends on that ephemeral, so the post-Retry tokened Session Request
+	// carries a DIFFERENT SessCreateHeaderKey than the initial one. The responder
+	// derives the same new key and header-protects its SessionCreated with it.
+	// processRetryAndResend re-signals the new protector via keyCh; if we stopped
+	// reading keyCh here (the previous single-read-then-block-on-hsErrCh shape),
+	// the updated protector would sit unread in the buffered channel and the
+	// registry would keep the stale pre-Retry SessionCreated protector. The
+	// responder's SessionCreated — obfuscated with the post-Retry k_header_2 —
+	// would then fail TrialDeobfuscate's message-type check (a wrong k_header_2
+	// unmasks byte 12 to garbage) and be silently dropped, stalling the handshake
+	// into "failed to receive SessionCreated after Retry: handshake timeout" even
+	// though the responder had accepted our token and replied correctly. That is
+	// the live i2pd failure: "Echoing Retry token" followed by silence, with
+	// handleRetryResponse's re-echo loop never iterating a second time.
+	//
+	// A residual race — the responder's SessionCreated arriving before this loop
+	// installs the refreshed protector — is self-healing: the responder
+	// retransmits SessionCreated on its own ladder, by which point the protector
+	// is installed.
+	for {
+		select {
+		case p := <-keyCh:
+			// Refresh the protector after a Retry rotated the ephemeral key. A
+			// SetProtector failure means the registry entry is already gone
+			// (handshake completed and migrated, or was cleaned up); hsErrCh
+			// resolves the outcome on the next iteration, so just continue.
+			if err := l.pendingOutbound.SetProtector(sourceConnID, p); err != nil {
+				flog("DialSSU2ViaListener", logger.Fields{"source_conn_id": sourceConnID}).
+					WithError(err).Debug("SessionCreated protector refresh skipped; registry entry already gone")
+			}
+		case err := <-hsErrCh:
+			if err != nil {
+				l.pendingOutbound.Remove(sourceConnID)
+				conn.Close()
+				return nil, oops.Wrapf(err, "outbound SSU2 handshake via listener failed")
+			}
+			// Handshake succeeded. Move from pending to normal router registry.
+			l.pendingOutbound.Remove(sourceConnID)
+			if err := l.router.AddSession(conn); err != nil {
+				conn.Close()
+				return nil, oops.Wrapf(err, "failed to register established session in router")
+			}
+			return conn, nil
+		case <-ctx.Done():
+			// Context cancelled mid-handshake (after the first key install).
+			l.pendingOutbound.Remove(sourceConnID)
+			conn.Close()
+			<-hsErrCh
+			return nil, oops.Wrapf(ctx.Err(), "context cancelled during outbound SSU2 handshake")
+		}
 	}
-
-	// Handshake succeeded. Move from pending to normal router registry.
-	l.pendingOutbound.Remove(sourceConnID)
-	if err := l.router.AddSession(conn); err != nil {
-		conn.Close()
-		return nil, oops.Wrapf(err, "failed to register established session in router")
-	}
-
-	return conn, nil
 }
 
 // Single-reader invariant enforcement:
