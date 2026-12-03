@@ -240,6 +240,14 @@ func (r *PendingOutboundRegistry) SetProtector(sourceConnID uint64, protector *H
 			With("source_conn_id", sourceConnID).
 			Errorf("pending session not found for protector update")
 	}
+	// Install the SessionCreated protector WITHOUT clearing the Retry protector.
+	// A responder that rotates its per-endpoint token (i2pd) answers our tokened
+	// Session Request with a SECOND Retry, still obfuscated with the responder
+	// intro key (the retryProtector's key), not the SessCreate key. TrialDeobfuscate
+	// tries headerProtector then retryProtector, so keeping both registered for the
+	// whole handshake is what lets handleRetryResponse's maxRetryRounds re-echo loop
+	// receive that second Retry. Swapping the Retry protector out here would drop it
+	// at the demux and stall the handshake into a timeout.
 	pending.headerProtector = protector
 	return nil
 }

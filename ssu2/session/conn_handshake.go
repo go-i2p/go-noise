@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -351,7 +352,22 @@ func (h *SSU2Conn) awaitSessionCreated(ctx context.Context, sessionRequest *SSU2
 // second Retry as a stale packet. The bound is a DoS guard against a responder
 // that retries forever; the overall handshake deadline caps elapsed time
 // independently.
-const maxRetryRounds = 3
+//
+// The bound must be generous enough to survive i2pd's per-endpoint token
+// rotation. i2pd keys its Retry-token cache by IP:port (not by connection) with a
+// 9s TTL and issues a fresh token on every token=0 Session Request. go-i2p dials
+// many sessions from one shared source port, so all of them contend for a single
+// per-endpoint token entry: each retransmit of an initial token=0 request, and
+// each concurrent sibling dial, rotates that token. A tokened request we send can
+// therefore be answered with "token mismatch. Retry" carrying a token that has
+// already moved on, several rounds in a row, before one of our tokened requests
+// happens to land while our echoed token is still current. Three rounds is too
+// few to reliably converge under that contention (the live failure: "handshake
+// timeout after 3 retransmits" on every outbound SSU2 dial). The handshake
+// deadline bounds total elapsed time regardless, so a larger bound costs only
+// latency on the rare contended handshake and turns a guaranteed failure into a
+// convergence.
+const maxRetryRounds = 10
 
 // handleRetryResponse processes a Retry response and resends the SessionRequest
 // with the extracted token, looping if the responder returns another Retry.
@@ -366,6 +382,7 @@ func (h *SSU2Conn) handleRetryResponse(ctx context.Context, response *SSU2Packet
 		if err != nil {
 			return nil, err
 		}
+		echoedToken := tokenFromHeader(sessionRequest)
 
 		// Accept SessionCreated OR another Retry. Accepting Retry here is the
 		// fix: previously only SessionCreated was expected, so a re-Retry hit
@@ -383,6 +400,17 @@ func (h *SSU2Conn) handleRetryResponse(ctx context.Context, response *SSU2Packet
 		if reply.MessageType != MessageTypeRetry {
 			flog("handleRetryResponse", logger.Fields{"round": round}).Debug("Received SessionCreated after Retry")
 			return reply, nil
+		}
+
+		// The responder returned another Retry. If it carries the SAME token we
+		// just echoed, the responder is not rotating its per-endpoint token — it
+		// is rejecting our request for some other reason, and re-sending the
+		// identical tokened request cannot make progress, so stop rather than burn
+		// the remaining rounds. A rotating responder (the i2pd concurrent-dial
+		// contention case) hands us a DIFFERENT token, which we re-echo next round
+		// in pursuit of the moment our echo matches its current cache.
+		if newToken := tokenFromHeader(reply); newToken != nil && echoedToken != nil && bytes.Equal(newToken, echoedToken) {
+			return nil, oops.Errorf("responder re-Retried with the same token (no progress); token-bearing SessionRequest rejected")
 		}
 
 		if round >= maxRetryRounds {
@@ -1345,6 +1373,23 @@ func isAllZeroBytes(b []byte) bool {
 		}
 	}
 	return true
+}
+
+// tokenFromHeader returns the 8-byte Retry token carried in a handshake packet's
+// header bytes 24-31, or nil if the header is too short. For a SessionRequest this
+// is the token we echoed; for a Retry it is the token the responder issued. Used by
+// handleRetryResponse to compare the token we echoed against the token the next
+// Retry carries, so it can detect a responder that re-Retries with the SAME token
+// (no progress) versus one that rotates the token (i2pd contention — keep looping).
+// It reads the already-deobfuscated header field directly; it does not AEAD-verify
+// (extractRetryToken already did that for the Retry that drove this round).
+func tokenFromHeader(pkt *SSU2Packet) []byte {
+	if pkt == nil || len(pkt.Header) < 32 {
+		return nil
+	}
+	t := make([]byte, 8)
+	copy(t, pkt.Header[24:32])
+	return t
 }
 
 // receivePacketWithTimeout waits for a packet with timeout.
