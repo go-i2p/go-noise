@@ -199,6 +199,13 @@ func (pr *PacketRouter) RoutePacket(packet *SSU2Packet, remoteAddr *net.UDPAddr)
 	// Try to find existing session
 	conn := pr.GetSession(connID)
 
+	flog("RoutePacket", logger.Fields{
+		"conn_id":    connID,
+		"msg_type":   packet.MessageType,
+		"found":      conn != nil,
+		"handshake":  pr.IsHandshakePacket(packet.MessageType),
+	}).Debug("INSTRUMENT route")
+
 	// If no session exists
 	if conn == nil {
 		// Check if this is a handshake packet that can create a new session

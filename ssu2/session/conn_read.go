@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"runtime/debug"
 	"time"
@@ -448,6 +449,12 @@ func (h *SSU2Conn) decryptInboundPayload(packet *SSU2Packet) bool {
 	cipher.SetNonce(uint64(packet.PacketNumber))
 	decrypted, err := cipher.Decrypt(nil, packet.Header[:ShortHeaderSize], packet.Payload)
 	if err != nil {
+		flog("decryptInboundPayload", logger.Fields{
+			"pkt_num":   packet.PacketNumber,
+			"payload_len": len(packet.Payload),
+			"hdr":       fmt.Sprintf("%x", packet.Header[:ShortHeaderSize]),
+			"err":       err.Error(),
+		}).Debug("INSTRUMENT data AEAD open FAILED")
 		h.decryptErrors.Add(1)
 		return false
 	}
@@ -592,6 +599,14 @@ func (h *SSU2Conn) processInboundPacket(packet *SSU2Packet) {
 	if h.resendClosingTermination(packet) {
 		return
 	}
+
+	flog("processInboundPacket", logger.Fields{
+		"msg_type":   packet.MessageType,
+		"hdr_len":    len(packet.Header),
+		"pkt_num":    packet.PacketNumber,
+		"payload_len": len(packet.Payload),
+		"recv_nil":   h.recvCipher == nil,
+	}).Debug("INSTRUMENT inbound packet dispatch")
 
 	switch packet.MessageType {
 	case MessageTypeData:
