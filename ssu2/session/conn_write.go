@@ -777,7 +777,20 @@ func (h *SSU2Conn) encryptDataPayload(packet *SSU2Packet) ([]byte, error) {
 	if err != nil {
 		return nil, oops.Wrapf(err, "failed to encrypt payload")
 	}
-	packet.Payload = encrypted
+	// The Noise CipherState returns ciphertext || Poly1305 tag as one buffer.
+	// SSU2's wire format (and the SSU2Packet struct convention the handshake
+	// path uses) keeps them in separate fields: Payload holds the ciphertext
+	// WITHOUT the tag, MAC holds the 16-byte tag, and Serialize emits
+	// header || Payload || MAC. Splitting here is what makes the datagram
+	// readable by a conformant peer (i2pd / Java I2P); leaving the tag inside
+	// Payload and emitting a zero MAC instead buries the real tag and appends
+	// 16 zero bytes, so the peer reads the zeros as the tag and the AEAD check
+	// fails ("Data AEAD verification failed").
+	if len(encrypted) < MACSize {
+		return nil, oops.Errorf("encrypted payload shorter than MAC size: %d", len(encrypted))
+	}
+	packet.Payload = encrypted[:len(encrypted)-MACSize]
+	packet.MAC = encrypted[len(encrypted)-MACSize:]
 	return plaintextPayload, nil
 }
 
@@ -1240,13 +1253,18 @@ func (h *SSU2Conn) sendNextNonceInline() error {
 	if err != nil {
 		return oops.Wrapf(err, "encrypt NextNonce block")
 	}
+	// Split ciphertext and tag into the SSU2 wire fields (see
+	// encryptDataPayload): Payload = ciphertext without tag, MAC = tag.
+	if len(encrypted) < MACSize {
+		return oops.Errorf("encrypted NextNonce payload shorter than MAC size: %d", len(encrypted))
+	}
 
 	packet := &SSU2Packet{
 		MessageType:  MessageTypeData,
 		PacketNumber: pktNum,
 		Header:       hdr,
-		Payload:      encrypted,
-		MAC:          make([]byte, MACSize),
+		Payload:      encrypted[:len(encrypted)-MACSize],
+		MAC:          encrypted[len(encrypted)-MACSize:],
 	}
 
 	// Data-phase moreflags (header bytes 14-15) are set to 0 per SSU2 spec.

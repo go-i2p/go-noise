@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/binary"
-	"fmt"
 	"net"
 	"runtime/debug"
 	"time"
@@ -446,15 +445,18 @@ func (h *SSU2Conn) decryptInboundPayload(packet *SSU2Packet) bool {
 	// field, so both peers use zero here. Zero them defensively so the AD
 	// matches what the sender encrypted.
 	binary.BigEndian.PutUint16(packet.Header[14:16], 0)
+	// parsePacketSections split the datagram into Payload (ciphertext WITHOUT
+	// the tag) and MAC (the 16-byte Poly1305 tag), matching the SSU2 wire
+	// format and the handshake path's convention. The Noise CipherState's
+	// Decrypt expects ciphertext WITH the tag appended, so rejoin them before
+	// opening. Passing only Payload (no tag) makes every open fail with
+	// "message authentication failed".
+	ciphertext := make([]byte, 0, len(packet.Payload)+len(packet.MAC))
+	ciphertext = append(ciphertext, packet.Payload...)
+	ciphertext = append(ciphertext, packet.MAC...)
 	cipher.SetNonce(uint64(packet.PacketNumber))
-	decrypted, err := cipher.Decrypt(nil, packet.Header[:ShortHeaderSize], packet.Payload)
+	decrypted, err := cipher.Decrypt(nil, packet.Header[:ShortHeaderSize], ciphertext)
 	if err != nil {
-		flog("decryptInboundPayload", logger.Fields{
-			"pkt_num":   packet.PacketNumber,
-			"payload_len": len(packet.Payload),
-			"hdr":       fmt.Sprintf("%x", packet.Header[:ShortHeaderSize]),
-			"err":       err.Error(),
-		}).Debug("INSTRUMENT data AEAD open FAILED")
 		h.decryptErrors.Add(1)
 		return false
 	}
@@ -599,14 +601,6 @@ func (h *SSU2Conn) processInboundPacket(packet *SSU2Packet) {
 	if h.resendClosingTermination(packet) {
 		return
 	}
-
-	flog("processInboundPacket", logger.Fields{
-		"msg_type":   packet.MessageType,
-		"hdr_len":    len(packet.Header),
-		"pkt_num":    packet.PacketNumber,
-		"payload_len": len(packet.Payload),
-		"recv_nil":   h.recvCipher == nil,
-	}).Debug("INSTRUMENT inbound packet dispatch")
 
 	switch packet.MessageType {
 	case MessageTypeData:
