@@ -14,8 +14,8 @@ github.com/go-i2p/logger v0.1.70001 h1:t5Nexs02kO6rwzkXQa5YR9wHKYzjVUw2A7e5gNjup
 github.com/go-i2p/logger v0.1.70001/go.mod h1:EO05RdRNr1CEsVV2mYURSF3eVbnkNLrc+na7D4UPVX4=
 github.com/go-i2p/noise v1.1.70001-0.20261118202026-19560feb154e h1:g/jXcyRydEBKvc68163fHolqhlXv+4sO1eZbNDf0uus=
 github.com/go-i2p/noise v1.1.70001-0.20261118202026-19560feb154e/go.mod h1:+P5Sh1qrQ/uu0i3nU25eo+tSSjHS0/sBoIvIyUx6CQA=
-github.com/go-i2p/path v0.1.70002-0.20261203194127-3cfa3924771e h1:sHNjqkhMhc8wumAhnt4Skjp5t1Il7myPVzeTkM4a2K0=
-github.com/go-i2p/path v0.1.70002-0.20261203194127-3cfa3924771e/go.mod h1:+Dd+uIwdKj1UHO4ELLHsWvvLIJQ+kowXBfePe7e1wbw=
+github.com/go-i2p/path v0.1.70002-0.20261204023014-35018c1a09dc h1:qVbnfisoRM9CfTY9H4j1FMnkwy1S8FzCIPzjDL8YUoA=
+github.com/go-i2p/path v0.1.70002-0.20261204023014-35018c1a09dc/go.mod h1:6GsIyYCgr7iB9+BZ7dknP1EKQj5t+H9eWmb7Ml9b8XI=
 github.com/go-i2p/pool v0.1.70002-0.20261118051347-c9735934f8df h1:Lgt1SBDUzmXKjHwHypMa5Pw+H2CjhXp2U8o+vyeV+Aw=
 github.com/go-i2p/pool v0.1.70002-0.20261118051347-c9735934f8df/go.mod h1:Jkib3Jg/7T4PiCIF+HGARIbvWJcRzQEMPeKZrqcaETk=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
