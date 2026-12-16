@@ -25,7 +25,7 @@ import (
 //   - header protection: k_header_1 = k_header_2 = responder intro key
 //
 // This is the "captured i2pd Retry packet" the regression test drives.
-func buildCapturedI2pdRetry(t *testing.T, responderIntroKey, initiatorSrcConnID, initiatorDestConnID []byte, token []byte, remoteIP net.IP, remotePort uint16) (wireDatagram []byte, issuedToken []byte) {
+func buildCapturedI2pdRetry(t *testing.T, responderIntroKey, initiatorSrcConnID, initiatorDestConnID, token []byte, remoteIP net.IP, remotePort uint16) (wireDatagram, issuedToken []byte) {
 	t.Helper()
 
 	issuedToken = make([]byte, 8)

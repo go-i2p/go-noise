@@ -22,7 +22,7 @@ import (
 // header masks are drawn from, so this is the faithful reproduction of what
 // i2pd actually puts on the wire, and the only way to catch a header-protection
 // interop defect that the synthetic packet hides.
-func buildCapturedI2pdRetryServer(t *testing.T, responderIntroKey, initiatorSrcConnID, initiatorDestConnID []byte, token []byte, remoteIP net.IP, remotePort uint16) (wireDatagram []byte, issuedToken []byte) {
+func buildCapturedI2pdRetryServer(t *testing.T, responderIntroKey, initiatorSrcConnID, initiatorDestConnID, token []byte, remoteIP net.IP, remotePort uint16) (wireDatagram, issuedToken []byte) {
 	t.Helper()
 
 	issuedToken = make([]byte, 8)
