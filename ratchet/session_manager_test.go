@@ -2997,3 +2997,33 @@ func TestInboundSessionReplacement_FreshNS(t *testing.T) {
 	assert.Same(t, originalSession, currentSession,
 		"fresh session (established < sessionReplaceAge ago) should be preserved")
 }
+
+// TestResponderCannotSendBeforeReplying verifies that a session the peer opened
+// is not used for Existing Session messages until its handshake is complete. The
+// peer cannot read them before.
+func TestResponderCannotSendBeforeReplying(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	bobHash := types.SHA256(bob.ourPublicKey[:])
+
+	ns, err := alice.EncryptGarlicMessage(bobHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("open")))
+	require.NoError(t, err)
+	_, _, aliceHash, err := bob.DecryptGarlicMessage(ns)
+	require.NoError(t, err)
+
+	_, err = bob.EncryptGarlicMessage(*aliceHash, alice.ourPublicKey, []byte("before the reply"))
+	require.Error(t, err)
+
+	nsr, err := bob.EncryptNewSessionReply(*aliceHash, []byte("reply"))
+	require.NoError(t, err)
+	_, _, _, err = alice.DecryptGarlicMessage(nsr)
+	require.NoError(t, err)
+	es, err := alice.EncryptGarlicMessage(bobHash, bob.ourPublicKey, []byte("confirm"))
+	require.NoError(t, err)
+	_, _, _, err = bob.DecryptGarlicMessage(es)
+	require.NoError(t, err)
+
+	msg, err := bob.EncryptGarlicMessage(*aliceHash, alice.ourPublicKey, []byte("after the handshake"))
+	require.NoError(t, err)
+	_, _, _, err = alice.DecryptGarlicMessage(msg)
+	assert.NoError(t, err)
+}

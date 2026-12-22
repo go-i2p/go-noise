@@ -240,7 +240,7 @@ func (sm *SessionManager) encryptExistingSession(
 	// sending ES messages. This ensures the initiator has processed the NSR and
 	// can decrypt ES from the responder. The flag is set after EncryptNewSessionReply
 	// and cleared when the first inbound ES is decrypted for this session.
-	if !session.isInitiator && session.awaitingFirstES {
+	if !session.isInitiator && (session.handshakeState != nil || session.awaitingFirstES) {
 		return nil, oops.Errorf(
 			"spec violation (ecies.rst §Notes): responder must receive an ES message from initiator before sending ES",
 		)
