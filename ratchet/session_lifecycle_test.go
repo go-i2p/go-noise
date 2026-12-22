@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-i2p/crypto/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -138,4 +139,38 @@ func TestCleanupLoopSurvivesPanic(t *testing.T) {
 	require.True(t, session.mu.TryLock(),
 		"session.mu must be free after recovered cleanup ticks (GN-009)")
 	session.mu.Unlock()
+}
+
+// TestSilentSessionRestarts verifies that a session on which the peer has gone
+// silent is replaced by a new one that the peer accepts.
+func TestSilentSessionRestarts(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	hash := types.SHA256(bob.ourPublicKey[:])
+	send := func(text string) *[32]byte {
+		msg, err := alice.EncryptGarlicMessage(hash, bob.ourPublicKey, mustBuildNSPayload(t, []byte(text)))
+		require.NoError(t, err)
+		_, _, peer, err := bob.DecryptGarlicMessage(msg)
+		require.NoError(t, err)
+		return peer
+	}
+
+	peer := send("open")
+	require.NotNil(t, peer)
+	nsr, err := bob.EncryptNewSessionReply(*peer, []byte("reply"))
+	require.NoError(t, err)
+	_, _, _, err = alice.DecryptGarlicMessage(nsr)
+	require.NoError(t, err)
+	require.Nil(t, send("existing session"))
+
+	old := alice.sessions[hash]
+	old.lastReceived = time.Now().Add(-peerSilenceTimeout - time.Second)
+	require.Nil(t, send("too young to restart"))
+
+	old.Established = time.Now().Add(-sessionReplaceAge - time.Second)
+	bob.sessions[*peer].Established = old.Established
+	assert.NotNil(t, send("new session"))
+	assert.NotSame(t, old, alice.sessions[hash])
+	for tag, session := range alice.tagIndex {
+		assert.NotSame(t, old, session, "tag %x of the old session is still registered", tag)
+	}
 }

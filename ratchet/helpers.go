@@ -119,6 +119,11 @@ const (
 	// We follow the spec value of 3 minutes.
 	sessionReplaceAge = 3 * time.Minute
 
+	// peerSilenceTimeout is how long we keep sending on a session without hearing
+	// from the peer before opening a new one. i2pd uses the same value
+	// (INACTIVITY_TIMEOUT).
+	peerSilenceTimeout = 90 * time.Second
+
 	// oneTimeKeyTTL bounds how long a registered one-time garlic reply key may
 	// linger before CleanupExpiredSessions evicts it. A key is consumed the
 	// moment its ShortTunnelBuildReply arrives; if the build fails or the reply
