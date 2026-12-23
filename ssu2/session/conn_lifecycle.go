@@ -146,6 +146,10 @@ func (h *SSU2Conn) CloseWithReason(reason TerminationReason, additionalData []by
 			h.handshakeHandler.Close()
 		}
 
+		if h.pathValidator != nil {
+			h.pathValidator.Stop()
+		}
+
 		// Zero pending message buffer to avoid lingering data in memory.
 		if len(h.pendingMessage) > 0 {
 			securemem.SecureZero(h.pendingMessage)
