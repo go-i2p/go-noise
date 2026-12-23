@@ -169,6 +169,16 @@ func (sm *SessionManager) isSessionValid(session *Session) bool {
 	return time.Since(session.lastSent) <= senderESTimeout
 }
 
+// peerIsSilent reports whether an established session should be restarted because
+// nothing arrives on it. The peer may have lost the session, or missed so many
+// messages that it no longer knows our tags, and has no way to tell us.
+// Must be called with session.mu held.
+func (s *Session) peerIsSilent() bool {
+	return s.handshakeState == nil &&
+		time.Since(s.lastReceived) > peerSilenceTimeout &&
+		time.Since(s.Established) > sessionReplaceAge
+}
+
 // removeTagFromPendingList removes a consumed tag from the session's pending
 // list. It returns false when the tag belonged to a retained previous inbound
 // tagset (or was not found at all), true when it came from the current tagset's

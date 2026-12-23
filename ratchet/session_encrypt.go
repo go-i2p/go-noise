@@ -58,7 +58,7 @@ func (sm *SessionManager) EncryptGarlicMessage(
 	needsNS := false
 	if exists {
 		session.mu.Lock()
-		needsNS = session.isInitiator && session.handshakeState != nil
+		needsNS = session.isInitiator && session.handshakeState != nil || session.peerIsSilent()
 		session.mu.Unlock()
 	}
 	sm.mu.RUnlock()
@@ -137,6 +137,9 @@ func (sm *SessionManager) storeNewSessionState(
 		}
 	}
 
+	if existing, ok := sm.sessions[destinationHash]; ok {
+		sm.cleanupSessionIndexesLocked(existing, destinationHash)
+	}
 	if len(sm.sessions) >= sm.maxSessions {
 		sm.evictLRUSessionLocked()
 	}
