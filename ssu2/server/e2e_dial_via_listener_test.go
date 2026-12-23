@@ -175,4 +175,9 @@ func TestE2EHandshake_DialViaListener_CompletesHandshake(t *testing.T) {
 	result := <-acceptCh
 	require.NoError(t, result.err, "responder handshake must complete without error")
 	require.NotNil(t, result.conn, "responder established connection must be non-nil")
+
+	// A closed connection must not keep counting towards MaxSessions.
+	require.Equal(t, 1, initiatorListener.SessionCount())
+	require.NoError(t, conn.CloseImmediate())
+	require.Zero(t, initiatorListener.SessionCount(), "closed outbound session must leave the router")
 }
