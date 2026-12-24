@@ -197,6 +197,8 @@ type Session struct {
 	// lastAckedEntries records the most recently received Ack entries from the peer.
 	// Callers can inspect this to confirm message delivery.
 	lastAckedEntries []AckEntry
+	// expectedAcks holds the messages we asked the peer to acknowledge.
+	expectedAcks map[AckEntry]expectedAck
 
 	// response records an outstanding ratchet-layer response obligation and its
 	// deadline. Spec ref: ecies.md §"Retransmissions and State Transistions" ->
