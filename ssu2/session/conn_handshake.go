@@ -106,12 +106,7 @@ func (h *SSU2Conn) handshakeInitiator(ctx context.Context) error {
 	if cancel != nil {
 		defer cancel()
 	}
-	sessionRequest, err := h.sendSessionRequest()
-	if err != nil {
-		return err
-	}
-
-	response, err := h.awaitSessionCreated(ctx, sessionRequest)
+	response, err := h.requestSession(ctx)
 	if err != nil {
 		return err
 	}
@@ -160,6 +155,58 @@ func (h *SSU2Conn) markPeerConfirmedPacketSeen(fragments []*SSU2Packet) {
 		return
 	}
 	h.recvWindow.MarkSeen(fragments[0].PacketNumber)
+}
+
+// requestSession returns the peer's SessionCreated. Without a token from the
+// peer it asks for one first: ssu2.md §"Token Request" says to send that instead
+// of a Session Request, and Java I2P drops Session Requests with a zero token.
+func (h *SSU2Conn) requestSession(ctx context.Context) (*SSU2Packet, error) {
+	if len(h.config.RemoteIntroKey) == HeaderKeySize && h.savedTokenOption() == nil {
+		retry, err := h.requestToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return h.handleRetryResponse(ctx, retry)
+	}
+
+	sessionRequest, err := h.sendSessionRequest()
+	if err != nil {
+		return nil, err
+	}
+	return h.awaitSessionCreated(ctx, sessionRequest)
+}
+
+// requestToken sends a Token Request and waits for the Retry.
+func (h *SSU2Conn) requestToken(ctx context.Context) (*SSU2Packet, error) {
+	destConnID, err := h.sessionRequestDestConnID()
+	if err != nil {
+		return nil, err
+	}
+
+	h.remoteAddrLock.RLock()
+	h.handshakeHandler.SetExpectedPeerAddr(h.remoteAddr)
+	h.remoteAddrLock.RUnlock()
+
+	tokenRequest, err := wire.NewIntroKeyPacket(h.config.RemoteIntroKey, &wire.IntroKeyMessageSpec{
+		MessageType:  MessageTypeTokenRequest,
+		DestConnID:   destConnID,
+		SourceConnID: h.config.ConnectionID,
+		Blocks:       []*SSU2Block{wire.NewDateTimeBlock()},
+		NetworkID:    h.config.NetworkID,
+	})
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to create TokenRequest")
+	}
+	if err := h.sendPacketDirect(tokenRequest); err != nil {
+		return nil, oops.Wrapf(err, "failed to send TokenRequest")
+	}
+
+	retry, err := h.receiveHandshakeWithRetransmit(ctx, tokenRequest, h.handshakeWaitBudget(MessageTypeTokenRequest),
+		MessageTypeRetry)
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to receive Retry")
+	}
+	return retry, nil
 }
 
 // sendSessionRequest creates a SessionRequest, installs the SessCreateHeader
@@ -1429,6 +1476,7 @@ func (h *SSU2Conn) receivePacketWithTimeout(ctx context.Context, timeout time.Du
 // and identical encrypted contents.
 //
 // The spec recommends specific retransmission intervals:
+//   - Token Request: 3s, 6s
 //   - Session Request: 1.25s, 2.5s, 5s
 //   - Session Created: 1s, 2s, 4s
 //
@@ -1459,6 +1507,9 @@ func retransmitSchedule(msgType uint8) []time.Duration {
 	flog("retransmitSchedule", logger.Fields{"messageType": msgType}).Debug("Determining retransmit intervals")
 	if msgType == MessageTypeSessionCreated {
 		return []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second}
+	}
+	if msgType == MessageTypeTokenRequest {
+		return []time.Duration{3 * time.Second, 6 * time.Second}
 	}
 	return []time.Duration{1250 * time.Millisecond, 2500 * time.Millisecond, 5 * time.Second}
 }
@@ -1497,6 +1548,7 @@ func retransmitWait(attempt int, intervals []time.Duration, remaining time.Durat
 // and identical encrypted contents.
 //
 // The spec recommends specific retransmission intervals:
+//   - Token Request: 3s, 6s
 //   - Session Request: 1.25s, 2.5s, 5s
 //   - Session Created: 1s, 2s, 4s
 //
