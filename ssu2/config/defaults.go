@@ -150,7 +150,7 @@ func NewSSU2Config(routerHash data.Hash, initiator bool) (*SSU2Config, error) {
 		TokenCacheMaxSize:        10000,
 		GlobalTokenIssuanceRate:  40,
 		GlobalTokenIssuanceBurst: 80,
-		FirstSightRequired:       true,
+		FirstSightRequired:       false,
 		FirstSightWindow:         30 * time.Second,
 		FirstSightMaxEntries:     50000,
 		MaxSessions:              65536,

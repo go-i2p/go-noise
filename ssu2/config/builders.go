@@ -281,9 +281,9 @@ func (sc *SSU2Config) WithGlobalTokenIssuanceBurst(burst float64) *SSU2Config {
 }
 
 // WithFirstSightRequired controls whether the listener requires a previously
-// observed sighting before issuing a token. When true (the default), a
-// brand-new source address must re-request to receive a token. Setting this
-// to false disables the gate entirely.
+// observed sighting before issuing a token. When true, a brand-new source
+// address must re-request to receive a token. False (the default) disables
+// the gate entirely.
 func (sc *SSU2Config) WithFirstSightRequired(required bool) *SSU2Config {
 	sc.FirstSightRequired = required
 	return sc
