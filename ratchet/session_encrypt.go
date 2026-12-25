@@ -181,19 +181,37 @@ func (sm *SessionManager) addInitiatorNSLocked(session *Session, hs *noiseHandsh
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
-	if session.pendingNSCount() >= maxPendingNSReplies {
-		// Spec §"Multiple NS Messages" permits limiting NS sends to avoid a
-		// resource-exhaustion attack; the caller's NS is dropped.
-		flog("addInitiatorNSLocked", logger.Fields{"pending": len(session.pendingNSRs)}).
-			Debug("Initiator NSR pending set full, not retransmitting state for this NS")
-		return nil
-	}
+	sm.dropOldNSLocked(session)
 	if err := sm.registerNSRTagLocked(session, hs); err != nil {
 		return oops.Wrapf(err, "failed to register NSR tag for retransmitted NS")
 	}
+	session.LastUsed = time.Now()
 	flog("addInitiatorNSLocked", logger.Fields{"pending": len(session.pendingNSRs)}).
 		Debug("Registered additional NSR tag for retransmitted New Session")
 	return nil
+}
+
+// dropOldNSLocked makes room for another New Session by forgetting the ones too
+// old to be answered, or the oldest when there are maxPendingNS. The peer may
+// answer any of them, so the newest must always be kept.
+//
+// Must be called with sm.mu (write) and session.mu held.
+func (sm *SessionManager) dropOldNSLocked(session *Session) {
+	drop := max(0, len(session.pendingNS)-maxPendingNS+1)
+	for drop < len(session.pendingNS) && time.Since(session.pendingNS[drop].sentAt) > sm.pendingSessionTimeout {
+		drop++
+	}
+	for _, ns := range session.pendingNS[:drop] {
+		for _, tag := range ns.tags {
+			delete(session.pendingNSRs, tag)
+			if sm.nsrTagIndex[tag] == session {
+				delete(sm.nsrTagIndex, tag)
+			}
+		}
+		ns.hs.nsrTags.zero()
+	}
+	clear(session.pendingNS[:drop])
+	session.pendingNS = session.pendingNS[drop:]
 }
 
 // pendingInitiatorESAttemptError returns the §1g ordering error when an

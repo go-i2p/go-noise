@@ -174,3 +174,57 @@ func TestSilentSessionRestarts(t *testing.T) {
 		assert.NotSame(t, old, session, "tag %x of the old session is still registered", tag)
 	}
 }
+
+// TestNewSession_LateReply verifies that the reply to a New Session is read no
+// matter how many were sent before or after it.
+func TestNewSession_LateReply(t *testing.T) {
+	for name, answered := range map[string]int{"first": 0, "tenth": 9, "last": 299} {
+		t.Run(name, func(t *testing.T) {
+			alice, bob := createLinkedManagers(t)
+			destHash := types.SHA256(bob.ourPublicKey[:])
+
+			var arrived []byte
+			for i := 0; i < 300; i++ {
+				msg, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("hello")))
+				require.NoError(t, err)
+				if i == answered {
+					arrived = msg
+				}
+			}
+
+			_, _, sessionHash, err := bob.DecryptGarlicMessage(arrived)
+			require.NoError(t, err)
+			reply, err := bob.EncryptNewSessionReply(*sessionHash, []byte("reply"))
+			require.NoError(t, err)
+			got, _, _, err := alice.DecryptGarlicMessage(reply)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("reply"), got)
+			assertNSRTagIndexLen(t, alice, 0, "reply tags left after the reply")
+		})
+	}
+}
+
+// TestNewSession_PendingLimits verifies that only recent unanswered New Sessions
+// are kept.
+func TestNewSession_PendingLimits(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	destHash := types.SHA256(bob.ourPublicKey[:])
+	send := func() {
+		_, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("hello")))
+		require.NoError(t, err)
+	}
+
+	for i := 0; i < maxPendingNS+10; i++ {
+		send()
+	}
+	session := firstSession(t, alice)
+	assert.Len(t, session.pendingNS, maxPendingNS)
+	assertNSRTagIndexLen(t, alice, maxPendingNS*nsrTagsetMin)
+
+	for i := range session.pendingNS {
+		session.pendingNS[i].sentAt = time.Now().Add(-nsrPendingTimeout - time.Second)
+	}
+	send()
+	assert.Len(t, session.pendingNS, 1)
+	assertNSRTagIndexLen(t, alice, nsrTagsetMin)
+}

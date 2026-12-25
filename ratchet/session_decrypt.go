@@ -379,6 +379,7 @@ func (sm *SessionManager) registerNSRTagLocked(session *Session, hs *noiseHandsh
 		sm.nsrTagIndex[tag] = session
 		session.pendingNSRs[tag] = hs
 	}
+	session.pendingNS = append(session.pendingNS, pendingNS{hs: hs, tags: tags, sentAt: time.Now()})
 	return nil
 }
 
@@ -409,6 +410,7 @@ func (sm *SessionManager) decryptIncomingNSR(session *Session, nsrTag [8]byte, h
 		}
 		delete(session.pendingNSRs, tag)
 	}
+	session.pendingNS = nil
 	session.mu.Unlock()
 
 	// The manager tag index is only mutated under sm.mu.
