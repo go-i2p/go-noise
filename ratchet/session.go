@@ -189,6 +189,9 @@ type Session struct {
 	// tag→counter mapping in SessionManager.tagCounterIndex for O(1)
 	// AEAD decryption instead of scanning the entire recv window.
 	nextRecvTagCounter uint32
+	// newestRecvCounter is one past the highest counter consumed so far; the tag
+	// look-ahead is measured from it.
+	newestRecvCounter uint32
 
 	// pendingAcks holds Ack blocks to include in the next outgoing ES message.
 	// These are queued when an AckRequest block is received from the peer.

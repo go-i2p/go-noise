@@ -138,8 +138,9 @@ func (sm *SessionManager) validateAndConsumeTagFromSession(session *Session, tag
 	fromCurrent := sm.removeTagFromPendingList(tag, session)
 	if fromCurrent {
 		session.usedRecvTags++
+		session.newestRecvCounter = max(session.newestRecvCounter, session.recvTagCounter[tag]+1)
 	}
-	return true, len(session.pendingTags) < tagReplenishThreshold(session.usedRecvTags, session.recvTagsetIndex)
+	return true, tagsAhead(session) < tagReplenishThreshold(session.usedRecvTags, session.recvTagsetIndex)
 }
 
 // isSessionValid reports whether a session is still within its lifetime.

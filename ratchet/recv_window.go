@@ -31,6 +31,51 @@ func fillRecvKeyCache(session *Session, upTo uint32) error {
 	return nil
 }
 
+// slideRecvWindow moves the window base to at most recvWindowSize behind the
+// newest message, dropping the keys of messages that never arrived.
+//
+// Must be called with session.mu held.
+func slideRecvWindow(session *Session, newest uint32) {
+	for session.recvWindowBase+recvWindowSize < newest {
+		session.recvKeyCache[session.recvWindowBase] = [32]byte{}
+		delete(session.recvKeyCache, session.recvWindowBase)
+		session.recvWindowBase++
+	}
+}
+
+// tagsAhead counts the pending tags after the newest message. Tags of skipped
+// messages stay pending but must not count as look-ahead.
+//
+// Must be called with session.mu held.
+func tagsAhead(session *Session) int {
+	ahead := 0
+	for _, tag := range session.pendingTags {
+		if session.recvTagCounter[tag] >= session.newestRecvCounter {
+			ahead++
+		}
+	}
+	return ahead
+}
+
+// dropStaleTagsLocked forgets the pending tags behind the receive window.
+//
+// Must be called with sm.mu (write) and session.mu held.
+func (sm *SessionManager) dropStaleTagsLocked(session *Session) {
+	kept := session.pendingTags[:0]
+	for _, tag := range session.pendingTags {
+		if session.recvTagCounter[tag] >= session.recvWindowBase {
+			kept = append(kept, tag)
+			continue
+		}
+		delete(session.recvTagCounter, tag)
+		if sm.tagIndex[tag] == session {
+			delete(sm.tagIndex, tag)
+			delete(sm.tagCounterIndex, tag)
+		}
+	}
+	session.pendingTags = kept
+}
+
 // zeroAndClearMap zeroes the 32-byte value for every key in m, then returns a
 // fresh empty map. Used to securely discard pre-derived ratchet key caches while
 // preventing recovery from memory dumps (forward-secrecy requirement).
@@ -53,6 +98,7 @@ func resetRecvWindow(session *Session) {
 	session.recvWindowBase = 0
 	session.recvFillMark = 0
 	session.nextRecvTagCounter = 0
+	session.newestRecvCounter = 0
 	// The inbound tag index is tagset-local (§"4b) Session Tag Ratchet"), so it
 	// restarts with the window.
 	session.usedRecvTags = 0
