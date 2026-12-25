@@ -39,9 +39,10 @@ const (
 	tagWindowMin = 24
 
 	// tagWindowMax is the maximum number of pre-generated tags per session.
-	// Spec ref: ecies.rst §"Parameters" — ES tagset 0 size: tsmax=160.
-	// Java I2P uses 320 (MAX_RCV_WINDOW_ES); we follow the spec value of 160.
-	tagWindowMax = 160
+	// The spec suggests 160, but Java I2P uses 320 (MAX_RCV_WINDOW_ES) and i2pd
+	// 800. If the peer loses more messages in a row than we look ahead, we can't
+	// read anything until it opens a new session, which takes Java 8 minutes.
+	tagWindowMax = 320
 
 	// nextKeyTagThreshold is the tag number within a tagset at which the
 	// sender must initiate a NextKey exchange.
@@ -67,9 +68,8 @@ const (
 	// the message number N") and bounds the tag window with tsmin/tsmax (see
 	// tagWindowMin/tagWindowMax and §"Parameters": "Tagset look ahead of tag N:
 	// min(tsmax, tsmin + N/4)"). It never states a maximum number of message
-	// counters to retain per tag set, so 128 is our own cap on per-message-key
-	// state; it must stay well clear of tagWindowMax (160) so the two windows
-	// cannot both grow unbounded.
+	// counters to retain per tag set, so 128 is our own cap on how far behind the
+	// newest message we keep unused keys.
 	recvWindowSize = 128
 
 	// maxPaddingSize is the maximum padding block size in bytes.
@@ -143,21 +143,18 @@ const (
 // number of the message in the current chain".
 //
 // The tsmin/tsmax pair depends on which tagset is in use, per the same section:
-// "ES tagset 0 size: tsmin 24, tsmax 160" but "ES tagset (1+) size: 160 tsmin
-// and tsmax". After the first DH ratchet a tagset therefore starts fully grown
-// rather than at 24, which is why the tagset index is an input.
+// tagset 0 starts at tsmin, but after the first DH ratchet a tagset starts fully
+// grown, which is why the tagset index is an input.
 //
-// The two reference implementations differ from the dev spec on the growth rate:
-// Java I2P (RatchetTagSet.addTags, line 431) grows with N/2 and i2pd grows with
-// 2N. The dev spec is authoritative here, so N/4 is used; the divergence is
-// recorded as an open question because it only changes how eagerly a receiver
-// pre-derives tags, not any wire value.
+// Java I2P (RatchetTagSet.addTags) grows with N/2 and i2pd with 2N. We follow
+// Java: this only sets how many lost messages in a row we can get past, not any
+// wire value.
 func targetTagWindowSize(n uint32, tagsetIndex int) int {
 	tsmin, tsmax := tagWindowMin, tagWindowMax
 	if tagsetIndex >= 1 {
 		tsmin = tagWindowMax
 	}
-	size := tsmin + int(n/4)
+	size := tsmin + int(n/2)
 	if size > tsmax {
 		size = tsmax
 	}

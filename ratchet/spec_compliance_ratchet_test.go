@@ -84,21 +84,17 @@ func TestNSRTagset_BothSidesAgree(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestTargetTagWindowSize_FollowsParametersTable covers ecies.md §"Parameters":
-//
-//	"ES tagset 0 size: tsmin 24, tsmax 160"
-//	"ES tagset (1+) size: 160 tsmin and tsmax"
-//	"Tagset look ahead of tag N: min(tsmax, tsmin + N/4)"
-func TestTargetTagWindowSize_FollowsParametersTable(t *testing.T) {
-	// Tagset 0: starts at tsmin 24 and grows by N/4 up to tsmax 160.
-	assert.Equal(t, 24, targetTagWindowSize(0, 0), "tagset 0 at N=0 must be tsmin 24")
-	assert.Equal(t, 24+1, targetTagWindowSize(4, 0), "N=4 must add exactly one entry")
-	assert.Equal(t, 160, targetTagWindowSize(600, 0), "growth must clamp at tsmax 160")
+// TestTargetTagWindowSize covers the look-ahead that Java I2P uses: 24 + N/2, up
+// to 320, and 320 from the start after a DH ratchet.
+func TestTargetTagWindowSize(t *testing.T) {
+	assert.Equal(t, 24, targetTagWindowSize(0, 0))
+	assert.Equal(t, 24+1, targetTagWindowSize(2, 0), "N=2 must add exactly one entry")
+	assert.Equal(t, 320, targetTagWindowSize(600, 0), "growth must clamp at the maximum")
 
-	// Tagset 1+: tsmin is 160, so the window starts fully grown.
-	assert.Equal(t, 160, targetTagWindowSize(0, 1), "tagset 1 at N=0 must be tsmin 160")
-	assert.Equal(t, 160, targetTagWindowSize(0, 7), "any tagset >= 1 must start at 160")
-	assert.Equal(t, 160, targetTagWindowSize(1000, 1), "and stays capped at tsmax 160")
+	// Tagset 1+ starts fully grown.
+	assert.Equal(t, 320, targetTagWindowSize(0, 1))
+	assert.Equal(t, 320, targetTagWindowSize(0, 7))
+	assert.Equal(t, 320, targetTagWindowSize(1000, 1))
 }
 
 // TestInboundWindow_UsesInboundTagIndex covers ecies.md §"4b) Session Tag
@@ -135,22 +131,12 @@ func TestInboundWindow_UsesInboundTagIndex(t *testing.T) {
 	require.True(t, valid)
 	assert.Equal(t, uint32(1), session.usedRecvTags, "consuming an inbound tag must advance N")
 	assert.Equal(t, uint32(400), session.usedTags, "the inbound path must not touch the send counter")
-	// 23 pending tags against a 24-tag window is above the half-window threshold.
-	assert.False(t, needsReplenish, "a nearly full window must not request replenishment")
+	assert.True(t, needsReplenish, "every used tag must be replaced")
 
-	// Drain the window and confirm replenishment is requested, with the threshold
-	// sized by the inbound N and the tagset index rather than the send counter.
-	session.pendingTags = session.pendingTags[:1]
-	threshold := tagReplenishThreshold(session.usedRecvTags, session.recvTagsetIndex)
-	assert.Equal(t, targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex)/2, threshold,
-		"the threshold must derive from the inbound window")
-	assert.Less(t, len(session.pendingTags), threshold, "a drained window must request replenishment")
-
-	// After one receiving DH ratchet the tagset is "1+", whose tsmin is 160, so
-	// the same N yields a much larger window.
+	// After one receiving DH ratchet the tagset is "1+", so the same N yields a
+	// much larger window.
 	session.recvTagsetIndex = 1
-	assert.Equal(t, 160, targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex))
-	assert.Equal(t, 80, tagReplenishThreshold(session.usedRecvTags, session.recvTagsetIndex))
+	assert.Equal(t, 320, targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex))
 }
 
 // TestValidateOutboundPayload covers ecies.md §"Block Ordering Rules" and

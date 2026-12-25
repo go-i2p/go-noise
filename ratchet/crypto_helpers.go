@@ -253,8 +253,7 @@ func (s *Session) installRecvTagset(tagSetID uint16) error {
 	s.pendingTags = nil
 	// A new inbound tagset restarts the tagset-local message-number chain, so the
 	// inbound index N restarts at 0 and the tagset counter advances. The counter
-	// is what selects the sizing rule — "ES tagset 0 size: tsmin 24, tsmax 160"
-	// versus "ES tagset (1+) size: 160 tsmin and tsmax" (ecies.md §"Parameters").
+	// is what selects the sizing rule, see targetTagWindowSize.
 	s.usedRecvTags = 0
 	s.recvTagsetIndex++
 	resetRecvWindow(s)

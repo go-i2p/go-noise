@@ -114,7 +114,7 @@ type Session struct {
 	//
 	// ecies.md §"4b) Session Tag Ratchet" defines N as "the message number of the
 	// message in the current chain", and §"Parameters" sizes the window from it
-	// ("Tagset look ahead of tag N: min(tsmax, tsmin + N/4)"). The outbound
+	// ("Tagset look ahead of tag N"). The outbound
 	// counter cannot stand in for it: a session that only receives would never
 	// grow its inbound window past tsmin, and one that only sends would grow a
 	// window it does not need.
@@ -124,9 +124,7 @@ type Session struct {
 	usedRecvTags uint32
 	// recvTagsetIndex counts the inbound tagsets installed so far: 0 for the one
 	// established by the handshake, 1+ after each receiving DH ratchet.
-	//
-	// Spec ref: ecies.md §"Parameters" - "ES tagset 0 size: tsmin 24, tsmax 160";
-	// "ES tagset (1+) size: 160 tsmin and tsmax".
+	// It selects the look-ahead, see targetTagWindowSize.
 	recvTagsetIndex int
 	// sendTagSetID / recvTagSetID are the current tag set IDs for each
 	// direction. Spec ref: ecies.md §"KEY AND TAG SET IDS" - "the tag set
