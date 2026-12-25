@@ -90,6 +90,7 @@ func TestCongestion_AckOnlyPacketsAreExempt(t *testing.T) {
 
 	assert.Equal(t, 0, conn.congestionController.GetBytesInFlight(),
 		"an ACK-only packet must not be counted in flight")
+	assert.Empty(t, conn.pendingPackets, "an ACK-only packet must not be sent again: it gets no ACK")
 
 	// A packet carrying only an ACK is never blocked by the window.
 	ackPacket := conn.newDataPacket()

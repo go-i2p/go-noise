@@ -863,6 +863,9 @@ func (h *SSU2Conn) trackPendingPacket(packet *SSU2Packet, plaintext []byte, wire
 	if len(blocks) == 0 {
 		blocks = packet.Payload
 	}
+	if !isAckElicitingPayload(blocks) {
+		return
+	}
 	ackOnly := isCongestionExemptPayload(blocks)
 
 	entry := &PendingPacket{
@@ -892,6 +895,20 @@ func (h *SSU2Conn) trackPendingPacket(packet *SSU2Packet, plaintext []byte, wire
 	if !ackOnly && h.congestionController != nil {
 		h.congestionController.OnPacketSent(wireSize)
 	}
+}
+
+// isAckElicitingPayload reports whether the peer acknowledges a packet with this
+// payload. Others are not sent again: an ACK gets no ACK.
+func isAckElicitingPayload(plaintext []byte) bool {
+	blocks, err := DeserializeBlocks(plaintext)
+	if err != nil || len(blocks) == 0 {
+		return true
+	}
+	types := make([]uint8, len(blocks))
+	for i, block := range blocks {
+		types[i] = block.Type
+	}
+	return IsAckEliciting(types)
 }
 
 // isCongestionExemptPayload reports whether a data payload carries only blocks
