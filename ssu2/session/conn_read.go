@@ -802,6 +802,8 @@ func (h *SSU2Conn) handleReadyDataPacket(readyPacket *SSU2Packet) {
 	}
 	if h.ackHandler.ShouldSendACK(rtt) {
 		h.sendImmediateACK()
+	} else if len(blocks) == 0 || IsAckEliciting(types) {
+		h.scheduleACK(rtt)
 	}
 
 	// Check immediate-ack flag: header byte 13, bit 0. This is also
@@ -810,6 +812,24 @@ func (h *SSU2Conn) handleReadyDataPacket(readyPacket *SSU2Packet) {
 	if len(readyPacket.Header) > 13 && readyPacket.Header[13]&0x01 != 0 {
 		h.sendImmediateACK()
 	}
+}
+
+// scheduleACK sends an ACK after the ACK delay, max(10, min(rtt/6, 150)) ms, unless
+// one goes out before. Without it, the last packets of a burst are only
+// acknowledged when another packet arrives.
+func (h *SSU2Conn) scheduleACK(rtt time.Duration) {
+	if !h.ackScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	delay := min(max(rtt/6, 10*time.Millisecond), 150*time.Millisecond)
+	time.AfterFunc(delay, func() {
+		h.ackScheduled.Store(false)
+		select {
+		case <-h.closeChan:
+		default:
+			recoverTick("scheduleACK", h.sendImmediateACK)
+		}
+	})
 }
 
 func (h *SSU2Conn) processHandshakePacket(packet *SSU2Packet) {

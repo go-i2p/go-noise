@@ -431,3 +431,30 @@ func TestSendSessionConfirmedACK_NoIssuerSendsNoToken(t *testing.T) {
 			"no issuer configured must mean no New Token block, not a bogus one")
 	}
 }
+
+// TestDelayedACK_CoversEndOfBurst verifies that the packets that arrive right after
+// an ACK are acknowledged even if no other packet follows.
+func TestDelayedACK_CoversEndOfBurst(t *testing.T) {
+	conn, underlying := newCCFixture(t, 9060, 9059)
+	payload, err := SerializeBlocks([]*SSU2Block{NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 40))})
+	require.NoError(t, err)
+
+	for i := range uint32(6) {
+		conn.handleReadyDataPacket(&SSU2Packet{
+			MessageType:  MessageTypeData,
+			PacketNumber: i,
+			Header:       make([]byte, ShortHeaderSize),
+			Payload:      payload,
+		})
+	}
+
+	var acked []uint32
+	for len(acked) < 6 {
+		data := requireWritten(t, underlying).data
+		blocks, err := DeserializeBlocks(data[ShortHeaderSize : len(data)-MACSize])
+		require.NoError(t, err)
+		acked, err = NewACKHandler().ProcessACK(blocks[0])
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []uint32{5, 4, 3, 2, 1, 0}, acked)
+}

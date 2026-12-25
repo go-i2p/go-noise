@@ -161,6 +161,7 @@ type SSU2Conn struct {
 	dataHandler          *DataHandler
 	ackHandler           *ACKHandler
 	rttEstimator         *RTTEstimator
+	ackScheduled         atomic.Bool // set while a delayed ACK waits to be sent
 	recvWindow           *ReceiveWindow
 	congestionController *CongestionController
 
