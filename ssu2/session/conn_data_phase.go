@@ -75,7 +75,7 @@ func (h *SSU2Conn) teardownUnconfirmedSession() {
 	}
 	flog("dataPhaseDeadline", logger.Fields{
 		"timeout": h.dataPhaseDeadline().String(),
-	}).Warn("SSU2 handshake never completed: no data-phase packet from peer, closing session")
+	}).Info("SSU2 handshake never completed: no data-phase packet from peer, closing session")
 	// TerminationSessionConfirmedError (13) is the spec's code for a peer
 	// problem with the Session Confirmed we sent, which is exactly the inference
 	// from silence: it either rejected it or never received it.

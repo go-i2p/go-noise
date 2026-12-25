@@ -89,7 +89,7 @@ func (h *SSU2Conn) CloseWithReason(reason TerminationReason, additionalData []by
 				h.closingDatagram = datagram
 				h.closingMutex.Unlock()
 			} else {
-				flog("CloseWithReason", logger.Fields{"error": err.Error()}).Warn("failed to send Termination block (best effort)")
+				flog("CloseWithReason", logger.Fields{"error": err.Error()}).Debug("failed to send Termination block (best effort)")
 				// Check if error indicates socket is already dead (e.g., broken pipe, connection refused)
 				// This lets us skip the destroy wait since there's no peer to respond anyway.
 				socketDead = isSocketDeadError(err)
