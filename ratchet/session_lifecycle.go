@@ -41,6 +41,7 @@ func (sm *SessionManager) CleanupExpiredSessions() int {
 			// period has elapsed. Spec ref: ecies.md §"Parameters" - "Remove
 			// previous ES tagset after: 3 minutes".
 			session.expireRecvTagsets(sm.removeTagsFromIndex)
+			sm.dropOldNSLocked(session, maxPendingNS)
 			if !sm.isSessionValid(session) {
 				expired = true
 				tags = session.pendingTags

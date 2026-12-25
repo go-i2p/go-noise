@@ -1,6 +1,7 @@
 package ratchet
 
 import (
+	"slices"
 	"time"
 
 	"github.com/go-i2p/crypto/chacha20poly1305"
@@ -102,6 +103,9 @@ func (sm *SessionManager) tryDecryptNSR(msgTag [8]byte, encryptedGarlic []byte) 
 		nsrSession.mu.Lock()
 		hs = nsrSession.pendingNSRs[msgTag]
 		delete(nsrSession.pendingNSRs, msgTag)
+		if err := sm.extendNSRTagsLocked(nsrSession, hs, msgTag); err != nil {
+			flog("tryDecryptNSR").WithError(err).Warn("Failed to extend the reply tag window")
+		}
 		if nsrSession.nsrTag != nil && *nsrSession.nsrTag == msgTag {
 			nsrSession.nsrTag = nil
 		}
@@ -112,7 +116,7 @@ func (sm *SessionManager) tryDecryptNSR(msgTag [8]byte, encryptedGarlic []byte) 
 	if !isNSR || nsrSession == nil {
 		return nil, nil, false
 	}
-	plaintext, err := sm.decryptIncomingNSR(nsrSession, msgTag, hs, encryptedGarlic)
+	plaintext, err := sm.decryptIncomingNSR(nsrSession, hs, encryptedGarlic)
 	return plaintext, err, true
 }
 
@@ -383,10 +387,33 @@ func (sm *SessionManager) registerNSRTagLocked(session *Session, hs *noiseHandsh
 	return nil
 }
 
+// extendNSRTagsLocked keeps a full window of reply tags registered beyond the one
+// just used, because the peer sends replies until one of our Existing Session
+// messages reaches it. Must be called with sm.mu (write) and session.mu held.
+func (sm *SessionManager) extendNSRTagsLocked(session *Session, hs *noiseHandshakeState, used [8]byte) error {
+	i := slices.IndexFunc(session.pendingNS, func(ns pendingNS) bool { return ns.hs == hs })
+	if i < 0 {
+		return nil
+	}
+	ns := &session.pendingNS[i]
+	ahead := len(ns.tags) - 1 - slices.Index(ns.tags, used)
+	tags, err := hs.nsrTags.peekTags(nsrTagsetMin - ahead)
+	if err != nil {
+		return err
+	}
+	for _, tag := range tags {
+		sm.nsrTagIndex[tag] = session
+		session.pendingNSRs[tag] = hs
+	}
+	ns.tags = append(ns.tags, tags...)
+	return nil
+}
+
 // decryptIncomingNSR processes a received New Session Reply for an initiator session.
-// It verifies the responder's Noise IK message 2, then replaces the NS-derived
-// ratchet roots with the post-handshake NSR keys, providing ee forward secrecy.
-func (sm *SessionManager) decryptIncomingNSR(session *Session, nsrTag [8]byte, hs *noiseHandshakeState, message []byte) ([]byte, error) {
+// It verifies the responder's Noise IK message 2. The first reply replaces the
+// NS-derived ratchet roots with the post-handshake NSR keys, providing ee forward
+// secrecy; later ones only deliver their payload.
+func (sm *SessionManager) decryptIncomingNSR(session *Session, hs *noiseHandshakeState, message []byte) ([]byte, error) {
 	// Phase 1: read handshake state and run NSR crypto under session lock only.
 	session.mu.Lock()
 	if hs == nil {
@@ -398,31 +425,8 @@ func (sm *SessionManager) decryptIncomingNSR(session *Session, nsrTag [8]byte, h
 		session.mu.Unlock()
 		return nil, oops.Errorf("no pending handshake state for NSR: session may have already processed NSR")
 	}
-	// Whichever NSR arrives first establishes the session; the remaining pending
-	// NS/NSR states are retired. Spec §"Multiple NS Messages": "Alice continues
-	// sending New Session (NS) messages to Bob until receiving one of Bob's New
-	// Session Reply (NSR) messages."
-	session.handshakeState = nil
-	siblingTags := make([][8]byte, 0, len(session.pendingNSRs))
-	for tag := range session.pendingNSRs {
-		if tag != nsrTag {
-			siblingTags = append(siblingTags, tag)
-		}
-		delete(session.pendingNSRs, tag)
-	}
-	session.pendingNS = nil
-	session.mu.Unlock()
-
-	// The manager tag index is only mutated under sm.mu.
-	if len(siblingTags) > 0 {
-		sm.mu.Lock()
-		for _, tag := range siblingTags {
-			delete(sm.nsrTagIndex, tag)
-		}
-		sm.mu.Unlock()
-	}
-
 	plaintext, nsrKeys, err := readNoiseIKMessage2(hs, sm.ourPrivateKey, message)
+	session.mu.Unlock()
 	if err != nil {
 		return nil, oops.Wrapf(err, "failed to process New Session Reply")
 	}
@@ -431,11 +435,23 @@ func (sm *SessionManager) decryptIncomingNSR(session *Session, nsrTag [8]byte, h
 	// Initiator sends in keyAB direction (A→B) and receives in keyBA direction (B→A).
 	sm.mu.Lock()
 	session.mu.Lock()
+	if session.handshakeState == nil {
+		// The session is already established: the peer sent this reply before our
+		// first Existing Session message reached it, so it needs an answer.
+		// lastReceived stays as it is, so that a peer that never reads our messages
+		// still gets a new session.
+		session.oweResponse("new session reply", responseTimerES)
+		session.mu.Unlock()
+		sm.mu.Unlock()
+		return plaintext, nil
+	}
 	if applyErr := sm.applyNSRKeysToSessionWhileLocked(session, nsrKeys, true); applyErr != nil {
 		session.mu.Unlock()
 		sm.mu.Unlock()
 		return nil, oops.Wrapf(applyErr, "failed to apply NSR keys to initiator session ratchets")
 	}
+	session.handshakeState = nil
+	session.nsrTag = nil
 	session.LastUsed = time.Now()
 	session.lastReceived = time.Now()
 	// Receipt of an NSR requires a response.

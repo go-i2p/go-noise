@@ -82,6 +82,9 @@ func TestNSRTagset_BothSidesAgree(t *testing.T) {
 	// (the spec allows it to arrive late).
 	_, _, _, err = initiator.DecryptGarlicMessage(first)
 	require.NoError(t, err)
+	got, _, _, err := initiator.DecryptGarlicMessage(second)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("reply-2"), got)
 }
 
 // TestTargetTagWindowSize_FollowsParametersTable covers ecies.md §"Parameters":
