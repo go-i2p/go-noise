@@ -130,3 +130,37 @@ func TestMigrationRequiresSourceAddress(t *testing.T) {
 	pkt := readyDataPacket(t, 1, nil)
 	assert.NotPanics(t, func() { conn.processDataPackets(pkt) })
 }
+
+// TestMigrationSendsOneChallenge proves that further packets from the new
+// address do not start more validations while one is running, and that the next
+// address change starts one again.
+func TestMigrationSendsOneChallenge(t *testing.T) {
+	conn, sock := migrationConn(t)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-sock.writeChan:
+			case <-done:
+				return
+			}
+		}
+	}()
+	conn.remoteAddr = &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 1000}
+	fresh := &net.UDPAddr{IP: net.ParseIP("203.0.113.2"), Port: 2000}
+
+	conn.processDataPackets(readyDataPacket(t, 1, fresh))
+	first := conn.pathChallenge
+	require.NotEmpty(t, first)
+	for i := uint32(2); i <= 20; i++ {
+		conn.processDataPackets(readyDataPacket(t, i, fresh))
+	}
+	assert.Equal(t, first, conn.pathChallenge)
+
+	require.NoError(t, conn.handlePathResponseData(first))
+	assert.Equal(t, fresh.String(), conn.GetRemoteAddr().String())
+
+	conn.processDataPackets(readyDataPacket(t, 21, &net.UDPAddr{IP: fresh.IP, Port: 3000}))
+	assert.NotEqual(t, first, conn.pathChallenge)
+}
