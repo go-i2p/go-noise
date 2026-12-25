@@ -191,9 +191,8 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 		}
 		// Handshake succeeded without signalling the key — should not happen
 		// for a spec-compliant flow, but handle gracefully.
-		if err := l.router.AddSession(conn); err != nil {
-			conn.Close()
-			return nil, oops.Wrapf(err, "failed to register established session in router")
+		if err := l.addDialedSession(conn, sourceConnID); err != nil {
+			return nil, err
 		}
 		return conn, nil
 	}
@@ -243,9 +242,8 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 			}
 			// Handshake succeeded. Move from pending to normal router registry.
 			l.pendingOutbound.Remove(sourceConnID)
-			if err := l.router.AddSession(conn); err != nil {
-				conn.Close()
-				return nil, oops.Wrapf(err, "failed to register established session in router")
+			if err := l.addDialedSession(conn, sourceConnID); err != nil {
+				return nil, err
 			}
 			return conn, nil
 		case <-ctx.Done():
@@ -256,6 +254,17 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 			return nil, oops.Wrapf(ctx.Err(), "context cancelled during outbound SSU2 handshake")
 		}
 	}
+}
+
+// addDialedSession registers an established outbound connection in the router
+// and removes it again when it closes. Entries count towards MaxSessions.
+func (l *SSU2Listener) addDialedSession(conn *SSU2Conn, connID uint64) error {
+	if err := l.router.AddSession(conn); err != nil {
+		conn.Close()
+		return oops.Wrapf(err, "failed to register established session in router")
+	}
+	conn.SetCloseHook(func() { l.router.RemoveSession(connID) })
+	return nil
 }
 
 // Single-reader invariant enforcement:
