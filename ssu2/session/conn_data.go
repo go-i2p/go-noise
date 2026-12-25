@@ -108,11 +108,22 @@ func (h *SSU2Conn) installPeerIntroKey() error {
 // wireDataCallbacks wires internal handler callbacks for data-phase processing.
 func (h *SSU2Conn) wireDataCallbacks() {
 	flog("wireDataCallbacks", logger.Fields{"next_nonce_enabled": h.config.EnableNextNonce}).Debug("Wiring data-phase callbacks")
+	h.callbackMutex.Lock()
+	defer h.callbackMutex.Unlock()
+
 	cbs := h.dataHandler.getCallbacks()
 
 	// Warn if signature verification callbacks are not configured.
 	h.warnMissingSignatureVerifiers(&cbs)
 
+	h.addInternalCallbacks(&cbs)
+	h.dataHandler.SetCallbacks(cbs)
+	h.callbacksWired = true
+}
+
+// addInternalCallbacks adds the handlers the connection itself needs to the
+// application's callbacks.
+func (h *SSU2Conn) addInternalCallbacks(cbs *DataHandlerCallbacks) {
 	// Wire NextNonce callback only if enabled.
 	if h.config.EnableNextNonce {
 		cbs.OnNextNonce = h.handlePeerNextNonce
@@ -125,9 +136,8 @@ func (h *SSU2Conn) wireDataCallbacks() {
 		cbs.OnAddress = h.handleAddressBlock
 	}
 
-	h.wrapTerminationCallback(&cbs)
-	h.wrapNewTokenCallback(&cbs)
-	h.dataHandler.SetCallbacks(cbs)
+	h.wrapTerminationCallback(cbs)
+	h.wrapNewTokenCallback(cbs)
 }
 
 // wrapNewTokenCallback stores a New Token block's token so a later Session
