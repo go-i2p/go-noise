@@ -806,6 +806,7 @@ func (sm *SessionManager) processAckRequest(session *Session, counter uint32, ta
 		TagSetID: tagSetID,
 		N:        uint16(min(uint64(counter), uint64(MaxMessageNumber))),
 	}
+	session.oweResponse("ack request", responseTimerES)
 	// Accumulate into one Ack block rather than one block per request, matching
 	// i2pd's m_AckRequests vector and the spec's Ack size field
 	// ("size :: 4 * number of acks").

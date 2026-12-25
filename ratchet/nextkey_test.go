@@ -933,3 +933,42 @@ func TestResponseObligation_NSArmsHandshakeTimer(t *testing.T) {
 	assert.Less(t, time.Until(session.response.deadline), responseTimerES,
 		"the handshake response timer must be shorter than the ES one")
 }
+
+// TestSweepResponses_AnswersAckRequest verifies that an AckRequest makes the
+// session owe a response, and that the sweep says where to send it.
+func TestSweepResponses_AnswersAckRequest(t *testing.T) {
+	sender, receiver := createLinkedManagers(t)
+	destHash, sessionHash := mustBootstrapSessionWithHash(t, sender, receiver)
+	session := requireSessionByHash(t, receiver, sessionHash)
+
+	payload, err := ExistingSessionPayloadBuilder().AddBlock(NewGarlicCloveBlock([]byte("clove"))).Build()
+	require.NoError(t, err)
+	mustExchangeES(t, sender, receiver, destHash, receiver.ourPublicKey, payload)
+	session.mu.Lock()
+	session.fulfillResponse()
+	session.mu.Unlock()
+
+	request, err := ExistingSessionPayloadBuilder().AddBlock(NewAckRequestBlock(0)).Build()
+	require.NoError(t, err)
+	msg, err := sender.EncryptGarlicMessage(destHash, receiver.ourPublicKey, request)
+	require.NoError(t, err)
+	_, _, _, err = receiver.DecryptGarlicMessage(msg)
+	require.NoError(t, err)
+	assert.Empty(t, receiver.SweepResponses(), "the application gets time to respond first")
+
+	session.mu.Lock()
+	session.response.deadline = time.Now().Add(-time.Millisecond)
+	session.mu.Unlock()
+
+	due := receiver.SweepResponses()
+	require.Len(t, due, 1)
+	assert.Equal(t, []string{"ack request"}, due[0].Kinds)
+
+	reply, err := receiver.EncryptGarlicMessage(due[0].PeerHash, due[0].PeerKey, nil)
+	require.NoError(t, err)
+	assert.Empty(t, receiver.SweepResponses(), "the reply discharges the obligation")
+
+	_, _, _, err = sender.DecryptGarlicMessage(reply)
+	require.NoError(t, err)
+	assert.Len(t, requireSessionByHash(t, sender, destHash).lastAckedEntries, 1)
+}
