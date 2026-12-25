@@ -213,8 +213,10 @@ func TestACKHandler_GenerateACK(t *testing.T) {
 			assert.Equal(t, tt.wantAcnt, block.Data[4])
 			assert.Equal(t, tt.wantDataLen, len(block.Data))
 
-			// Verify received packets cleared
-			assert.Empty(t, handler.receivedPackets)
+			// Verify there is nothing left to acknowledge
+			block, err = handler.GenerateACK()
+			require.NoError(t, err)
+			assert.Nil(t, block)
 		})
 	}
 }
@@ -714,4 +716,38 @@ func TestIsAckEliciting(t *testing.T) {
 			assert.Equal(t, tt.want, IsAckEliciting(tt.types), tt.reason)
 		})
 	}
+}
+
+// TestACKHandler_ReportsAllReceived verifies that an ACK also covers packets that
+// don't ask for one, and packets from earlier ACKs, which may have been lost.
+func TestACKHandler_ReportsAllReceived(t *testing.T) {
+	handler := NewACKHandler()
+	handler.RecordNotEliciting(1)
+	block, err := handler.GenerateACK()
+	require.NoError(t, err)
+	assert.Nil(t, block, "nothing asked for an ACK")
+
+	handler.RecordReceived(2)
+	_, err = handler.GenerateACK()
+	require.NoError(t, err)
+	handler.RecordNotEliciting(3)
+	handler.RecordReceived(4)
+	block, err = handler.GenerateACK()
+	require.NoError(t, err)
+
+	acked, nacked, err := NewACKHandler().ProcessACKWithNacks(block)
+	require.NoError(t, err)
+	assert.Equal(t, []uint32{4, 3, 2, 1}, acked)
+	assert.Empty(t, nacked)
+}
+
+// TestACKHandler_ForgetsOldPackets verifies that the packets an ACK covers are limited.
+func TestACKHandler_ForgetsOldPackets(t *testing.T) {
+	handler := NewACKHandler()
+	for i := range uint32(10 * repeatedPackets) {
+		handler.RecordReceived(i)
+		_, err := handler.GenerateACK()
+		require.NoError(t, err)
+	}
+	assert.LessOrEqual(t, len(handler.receivedPackets), 2*repeatedPackets)
 }

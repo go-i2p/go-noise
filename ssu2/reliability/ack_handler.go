@@ -46,6 +46,9 @@ const (
 	// this cap should not be reached under non-adversarial conditions.
 	maxReceivedPackets = DefaultMaxWindowSize
 
+	// repeatedPackets is how many of the latest packets every ACK covers, at least.
+	repeatedPackets = 128
+
 	// maxPendingACKs bounds ACKHandler.pendingACKs as defense-in-depth,
 	// independent of the congestion controller that normally limits
 	// outstanding in-flight sends long before this map would grow
@@ -79,8 +82,12 @@ const (
 type ACKHandler struct {
 	mu sync.Mutex
 
-	// receivedPackets tracks packet numbers we've received and need to ACK
+	// receivedPackets tracks the packet numbers received lately. Every ACK covers
+	// all of them, so that the next one makes up for a lost ACK.
 	receivedPackets []uint32
+
+	// unackedPackets counts the ack-eliciting packets received since the last ACK.
+	unackedPackets int
 
 	// pendingACKs tracks packets awaiting acknowledgment
 	pendingACKs map[uint32]*PendingACK
@@ -159,11 +166,29 @@ func (h *ACKHandler) RecordReceived(packetNum uint32) {
 	flog("RecordReceived", logger.Fields{"packetNum": packetNum}).Debug("RecordReceived: marking packet as received")
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.receivedPackets) >= maxReceivedPackets {
+	if h.unackedPackets >= maxReceivedPackets {
 		flog("RecordReceived", logger.Fields{"packetNum": packetNum, "cap": maxReceivedPackets}).Warn("RecordReceived: receivedPackets at capacity, dropping packet number instead of growing unboundedly")
 		return
 	}
+	h.unackedPackets++
+	h.addReceived(packetNum)
+}
+
+// RecordNotEliciting marks a packet number as received without asking for an ACK.
+// The next ACK covers it, as the peer would take it for lost otherwise.
+func (h *ACKHandler) RecordNotEliciting(packetNum uint32) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.addReceived(packetNum)
+}
+
+// addReceived remembers a packet number, and forgets old ones that an ACK has
+// covered. Caller must hold h.mu.
+func (h *ACKHandler) addReceived(packetNum uint32) {
 	h.receivedPackets = append(h.receivedPackets, packetNum)
+	if keep := max(repeatedPackets, h.unackedPackets); len(h.receivedPackets) > 2*keep {
+		h.receivedPackets = append(h.receivedPackets[:0], h.receivedPackets[len(h.receivedPackets)-keep:]...)
+	}
 }
 
 // SetACKThreshold sets the number of received packets that triggers an
@@ -197,7 +222,7 @@ func (h *ACKHandler) ShouldSendACK(rtt time.Duration) bool {
 	flog("ShouldSendACK", logger.Fields{"rtt": rtt}).Debug("ShouldSendACK: checking if ACK should be sent")
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.receivedPackets) == 0 {
+	if h.unackedPackets == 0 {
 		return false
 	}
 
@@ -214,7 +239,7 @@ func (h *ACKHandler) ShouldSendACK(rtt time.Duration) bool {
 	// Send ACK if delay elapsed or we have many packets
 	// BUT always enforce minACKInterval to prevent amplification under bursts
 	timeSinceLastACK := time.Since(h.lastACKTime)
-	thresholdOrDelayMet := timeSinceLastACK >= h.ackDelay || len(h.receivedPackets) >= h.ackThreshold
+	thresholdOrDelayMet := timeSinceLastACK >= h.ackDelay || h.unackedPackets >= h.ackThreshold
 	return timeSinceLastACK >= minACKInterval && thresholdOrDelayMet
 }
 
@@ -224,7 +249,7 @@ func (h *ACKHandler) GenerateACK() (*SSU2Block, error) {
 	flog("GenerateACK").Debug("Generating ACK block")
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.receivedPackets) == 0 {
+	if h.unackedPackets == 0 {
 		return nil, nil
 	}
 
@@ -265,7 +290,7 @@ func (h *ACKHandler) GenerateACK() (*SSU2Block, error) {
 
 	block := NewSSU2Block(BlockTypeACK, data)
 	h.lastACKTime = time.Now()
-	h.receivedPackets = h.receivedPackets[:0]
+	h.unackedPackets = 0
 
 	return block, nil
 }
@@ -553,6 +578,7 @@ func (h *ACKHandler) ClearPending() {
 	defer h.mu.Unlock()
 	h.pendingACKs = make(map[uint32]*PendingACK)
 	h.receivedPackets = h.receivedPackets[:0]
+	h.unackedPackets = 0
 }
 
 // SortDescDedupPackets returns a deduplicated copy of packets sorted in

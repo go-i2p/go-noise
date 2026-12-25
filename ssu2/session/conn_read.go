@@ -789,6 +789,8 @@ func (h *SSU2Conn) handleReadyDataPacket(readyPacket *SSU2Packet) {
 	}
 	if len(blocks) == 0 || IsAckEliciting(types) {
 		h.ackHandler.RecordReceived(readyPacket.PacketNumber)
+	} else {
+		h.ackHandler.RecordNotEliciting(readyPacket.PacketNumber)
 	}
 
 	// Check if a delayed ACK should be sent immediately.
