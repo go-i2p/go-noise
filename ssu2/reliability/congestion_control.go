@@ -207,7 +207,7 @@ func (cc *CongestionController) GetBytesInFlight() int {
 func (cc *CongestionController) CanSend(packetSize int) bool {
 	cc.mutex.RLock()
 	defer cc.mutex.RUnlock()
-	return cc.bytesInFlight+packetSize <= cc.cwnd
+	return cc.bytesInFlight == 0 || cc.bytesInFlight+packetSize <= cc.cwnd
 }
 
 // AvailableWindow returns the number of bytes that can still be sent.
@@ -299,8 +299,12 @@ func (cc *CongestionController) dispatchAckByState(ackedBytes int) {
 	case CongestionAvoidance:
 		cc.handleCongestionAvoidanceAck(ackedBytes)
 	case Recovery:
-		// In recovery, just acknowledge bytes without CWND increase
-		// Exit recovery when all lost packets are acknowledged
+		// Recovery ends when a packet sent during it is acknowledged
+		// (RFC 9002 §7.3.2), which takes one round trip.
+		if cc.rttEstimator == nil || time.Since(cc.congestionEpochStart) > cc.rttEstimator.GetSmoothedRTT() {
+			cc.state = CongestionAvoidance
+			cc.bytesAcked = 0
+		}
 	}
 }
 
