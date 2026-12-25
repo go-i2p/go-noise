@@ -85,3 +85,23 @@ func TestDial_UnknownTokenCompletesHandshake(t *testing.T) {
 
 	p.dial(t, cfg)
 }
+
+// TestDial_ReusesSavedToken verifies that a token from one connection is used for
+// the next one, and only once.
+func TestDial_ReusesSavedToken(t *testing.T) {
+	p := newSavedTokenPair(t)
+	saved := func() []byte {
+		token, _ := p.initiator.sessionTokens.Get(p.initiator.localUDPAddress(), p.peer)
+		return token
+	}
+
+	p.dial(t, p.newDialConfig())
+	require.Eventually(t, func() bool { return saved() != nil }, 5*time.Second, 10*time.Millisecond)
+	first := saved()
+	require.True(t, p.responder.tokenCache.ValidateToken(first, p.initiator.localUDPAddress(), p.peer))
+
+	p.dial(t, p.newDialConfig())
+	require.False(t, p.responder.tokenCache.ValidateToken(first, p.initiator.localUDPAddress(), p.peer))
+	require.Eventually(t, func() bool { return saved() != nil }, 5*time.Second, 10*time.Millisecond)
+	require.NotEqual(t, first, saved())
+}
