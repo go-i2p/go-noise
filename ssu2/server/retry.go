@@ -16,6 +16,10 @@ import (
 // handleNewSession to decide whether to send a Retry message.
 var errNoTokenPresent = errors.New("no token present in SessionRequest")
 
+// errUnknownToken means the SessionRequest carries a token we don't know, which
+// is answered with a Retry as well.
+var errUnknownToken = errors.New("unknown token in SessionRequest")
+
 // sendRetry constructs and transmits a Retry message to the remote address.
 // This is called when config.RequireRetry is enabled and the SessionRequest
 // does not carry a valid token. The Retry message contains a fresh token that

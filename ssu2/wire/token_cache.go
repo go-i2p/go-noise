@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"net"
 	"strings"
@@ -74,6 +75,7 @@ type Token struct {
 	// source AND destination IP/port.
 	LocalAddress *net.UDPAddr
 	CreatedAt    time.Time // When token was created
+	refused      []byte    // Invalid token this one was issued in reply to
 }
 
 // NewTokenCache creates a new token cache with the specified TTL.
@@ -224,30 +226,41 @@ func (tc *TokenCache) ConsumeToken(tokenValue []byte, addr, localAddr *net.UDPAd
 	return true
 }
 
-// DeleteToken discards the token outstanding for a source/destination pair.
+// RefuseToken discards the token outstanding for a peer that presented an invalid
+// one, and reports whether to answer with a Retry.
 //
-// Spec ref: ssu2.md §"Handshake Retransmission" -> "### Retry" - "If a second Session
-// Request message is received with a different but still-invalid token, drop the
-// pending session and do not respond." Dropping the cached token is what drops the
-// pending session's issuance state, so the peer cannot complete the handshake with
-// the token it was previously given.
-//
-// Returns true if a token was removed.
-func (tc *TokenCache) DeleteToken(addr, localAddr *net.UDPAddr) bool {
+// ssu2.md §"Session Establishment" has Bob answer an invalid token with a Retry,
+// "perhaps because Bob restarted". A repeat of the same Session Request gets the
+// same Retry. For a different invalid token after that, §"Handshake
+// Retransmission" -> "### Retry" says "drop the pending session and do not respond".
+func (tc *TokenCache) RefuseToken(tokenValue []byte, addr, localAddr *net.UDPAddr) bool {
 	if addr == nil {
 		return false
 	}
-	flog("DeleteToken", logger.Fields{"addr": addr.String()}).Debug("Dropping pending token")
-
 	tc.mutex.Lock()
 	defer tc.mutex.Unlock()
 
 	key := tokenKey(addr, localAddr)
-	if _, ok := tc.tokens[key]; !ok {
-		return false
+	token, ok := tc.tokens[key]
+	retrySent := ok && token.ExpiresAt.IsZero() && !tc.isExpired(token)
+	if retrySent && bytes.Equal(token.refused, tokenValue) {
+		return true
 	}
 	delete(tc.tokens, key)
-	return true
+	return !retrySent
+}
+
+// NoteRefused records the invalid token that the peer's Retry token was sent in
+// reply to.
+func (tc *TokenCache) NoteRefused(tokenValue []byte, addr, localAddr *net.UDPAddr) {
+	if addr == nil {
+		return
+	}
+	tc.mutex.Lock()
+	defer tc.mutex.Unlock()
+	if token, ok := tc.tokens[tokenKey(addr, localAddr)]; ok {
+		token.refused = bytes.Clone(tokenValue)
+	}
 }
 
 // DeleteLocalTokens removes every token that was issued on the given local
