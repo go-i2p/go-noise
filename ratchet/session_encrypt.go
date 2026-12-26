@@ -36,6 +36,21 @@ func (sm *SessionManager) EncryptGarlicMessage(
 	destinationHash, destinationPubKey [32]byte,
 	plaintextGarlic []byte,
 ) ([]byte, error) {
+	msg, _, err := sm.EncryptGarlicMessageWithAck(destinationHash, destinationPubKey, plaintextGarlic, nil)
+	return msg, err
+}
+
+// EncryptGarlicMessageWithAck is EncryptGarlicMessage with a request for the
+// peer to acknowledge the message. onAck is called when it does. Only Existing
+// Session messages can carry the request, so requested reports whether this one
+// did.
+//
+// Spec ref: ecies.md §"Ack Request".
+func (sm *SessionManager) EncryptGarlicMessageWithAck(
+	destinationHash, destinationPubKey [32]byte,
+	plaintextGarlic []byte,
+	onAck func(),
+) (msg []byte, requested bool, err error) {
 	flog("EncryptGarlicMessage", logger.Fields{"plaintext_size": len(plaintextGarlic)}).Debug("Encrypting garlic message")
 
 	// Hold RLock through the encrypt dispatch to prevent concurrent session
@@ -64,10 +79,12 @@ func (sm *SessionManager) EncryptGarlicMessage(
 	sm.mu.RUnlock()
 
 	if exists && !needsNS {
-		return sm.encryptExistingSession(session, plaintextGarlic)
+		msg, err = sm.encryptExistingSession(session, plaintextGarlic, onAck)
+		return msg, onAck != nil && err == nil, err
 	}
 
-	return sm.encryptNewSession(destinationHash, destinationPubKey, plaintextGarlic)
+	msg, err = sm.encryptNewSession(destinationHash, destinationPubKey, plaintextGarlic)
+	return msg, false, err
 }
 
 // encryptNewSession creates a new session and encrypts using the Noise IK handshake.
@@ -220,6 +237,7 @@ func (sm *SessionManager) pendingInitiatorESAttemptError(destinationHash [32]byt
 func (sm *SessionManager) encryptExistingSession(
 	session *Session,
 	plaintextGarlic []byte,
+	onAck func(),
 ) ([]byte, error) {
 	flog("encryptExistingSession", logger.Fields{"plaintext_len": len(plaintextGarlic)}).Debug("Encrypting existing session message")
 	session.mu.Lock()
@@ -257,7 +275,13 @@ func (sm *SessionManager) encryptExistingSession(
 	// Spec §"Next DH Ratchet Public Key": if a DH ratchet rotation occurred,
 	// the resulting NextKey blocks must be serialized into the encrypted payload
 	// so the peer can process the key rotation and maintain forward secrecy.
-	payload, err := prependPendingNextKeys(session, plaintextGarlic)
+	payload := plaintextGarlic
+	if onAck != nil {
+		if payload, err = prependAckRequest(plaintextGarlic); err != nil {
+			return nil, err
+		}
+	}
+	payload, err = prependPendingNextKeys(session, payload)
 	if err != nil {
 		return nil, oops.Wrapf(err, "failed to prepend NextKey blocks to payload")
 	}
@@ -285,6 +309,9 @@ func (sm *SessionManager) encryptExistingSession(
 
 	session.LastUsed = time.Now()
 	session.lastSent = time.Now()
+	if onAck != nil {
+		session.expectAck(onAck)
+	}
 	session.MessageCounter++
 
 	return msg, nil

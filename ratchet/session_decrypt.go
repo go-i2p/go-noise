@@ -833,9 +833,13 @@ func (sm *SessionManager) processAck(session *Session, block PayloadBlock) {
 
 	session.mu.Lock()
 	session.lastAckedEntries = acks
+	callbacks := session.takeExpectedAcks(acks)
 	session.mu.Unlock()
 
 	flog("processAck", logger.Fields{"count": len(acks)}).Debug("Received Ack block from peer")
+	for _, onAck := range callbacks {
+		onAck()
+	}
 }
 
 // decryptRetiredTagset tries to decrypt an ES message against one of the
