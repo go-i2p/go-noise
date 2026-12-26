@@ -11,7 +11,7 @@ import (
 
 // TestHandleIncomingPacket_RecoveredPanics proves the I2P-004 listener-side
 // seam: a panic raised while processing one inbound datagram on a packet
-// worker — here from a nil PacketRouter reached via RoutePacket, standing in
+// worker — here from a nil token cache reached via a TokenRequest, standing in
 // for any listener-level or path-manager callback bug triggered by remote
 // input — must be recovered and the packet dropped, NOT propagated to kill the
 // worker goroutine and the router process.
@@ -20,8 +20,8 @@ func TestHandleIncomingPacket_RecoveredPanics(t *testing.T) {
 	l := newTestListenerWithIntroKey(t, introKey)
 
 	// A TokenRequest decodes through the intro-key protector and matches our
-	// network ID, so handleIncomingPacket reaches RoutePacket. With the router
-	// nil, RoutePacket dereferences its nil receiver and panics — the exact
+	// network ID, so handleIncomingPacket reaches the token cache. With the cache
+	// nil, GenerateToken dereferences its nil receiver and panics — the exact
 	// class of failure the seam must contain.
 	spec := &IntroKeyMessageSpec{
 		MessageType:  MessageTypeTokenRequest,
@@ -33,12 +33,11 @@ func TestHandleIncomingPacket_RecoveredPanics(t *testing.T) {
 	wire, _, err := BuildIntroKeyMessage(introKey, spec)
 	require.NoError(t, err)
 
-	// Swap in a nil router to force a panic inside RoutePacket, and restore the
-	// real one before the listener's Close() cleanup runs (Close dereferences
-	// the router).
-	origRouter := l.router
-	l.router = nil
-	defer func() { l.router = origRouter }()
+	// Swap in a nil token cache to force a panic, and restore the real one
+	// before the listener's Close() cleanup runs.
+	origCache := l.tokenCache
+	l.tokenCache = nil
+	defer func() { l.tokenCache = origCache }()
 
 	assert.NotPanics(t, func() {
 		l.handleIncomingPacket(wire, testPeerAddr())

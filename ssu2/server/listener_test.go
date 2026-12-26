@@ -446,6 +446,7 @@ func TestSSU2Listener_ProcessTokenRequest(t *testing.T) {
 	t.Run("GeneratesTokenForAddress", func(t *testing.T) {
 		listener := createTestListener(t)
 		defer listener.Close()
+		listener.config.Load().FirstSightRequired = true
 
 		remoteAddr := &net.UDPAddr{IP: net.ParseIP("192.168.1.100"), Port: 12345}
 
@@ -460,7 +461,7 @@ func TestSSU2Listener_ProcessTokenRequest(t *testing.T) {
 		// Process token request (internally calls processTokenRequest)
 		err := listener.processTokenRequest(packet, remoteAddr)
 
-		// First sight is deferred by default to blunt spoofed-source flooding.
+		// First sight is deferred when required, to blunt spoofed-source flooding.
 		// The second request from the same address should allocate a token.
 		require.Error(t, err)
 		assert.Equal(t, 0, listener.tokenCache.Size())
@@ -473,6 +474,7 @@ func TestSSU2Listener_ProcessTokenRequest(t *testing.T) {
 	t.Run("DifferentAddressesGetDifferentTokens", func(t *testing.T) {
 		listener := createTestListener(t)
 		defer listener.Close()
+		listener.config.Load().FirstSightRequired = true
 
 		addr1 := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 1111}
 		addr2 := &net.UDPAddr{IP: net.ParseIP("192.168.1.2"), Port: 2222}

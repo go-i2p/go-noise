@@ -190,14 +190,13 @@ type SSU2Config struct {
 	// first TokenRequest from a previously-unseen source address and
 	// record the sighting in a cheap, bounded tracker. A token is only
 	// issued on the second (or subsequent) TokenRequest from the same
-	// address within FirstSightWindow. SSU2 clients already retry
-	// TokenRequests with backoff per spec, so legitimate peers recover
-	// transparently on the next retry.
+	// address within FirstSightWindow. Released i2pd versions send a
+	// TokenRequest only once, so they cannot connect when this is on.
 	// This defends against off-path spoofed-source token-cache
 	// exhaustion: an attacker pays two packets per spoofed address
 	// instead of one, and the first-sight tracker entries are smaller
 	// than full Token cache entries and live in a separate bounded map.
-	// Default: true.
+	// Default: false.
 	FirstSightRequired bool
 
 	// FirstSightWindow is the time a first-sight record stays fresh. A

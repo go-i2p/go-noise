@@ -218,22 +218,23 @@ func (l *SSU2Listener) handleIncomingPacket(data []byte, remoteAddr *net.UDPAddr
 		}
 	}
 
+	// A Token Request is answered with a Retry and never starts a session.
+	if packet.MessageType == MessageTypeTokenRequest {
+		if err := l.processTokenRequest(packet, remoteAddr); err != nil {
+			// Dropped requests and gate rejections are already logged at Debug
+			// inside processTokenRequest — only surface genuine failures
+			// (WriteTo error, token generation failure) at WARN.
+			var oopsErr oops.OopsError
+			if !errors.Is(err, errNoTokenPresent) && (!errors.As(err, &oopsErr) || oopsErr.Code() != "NO_TOKEN_ISSUED") {
+				atomic.AddUint64(&l.routingErrors, 1)
+				flog("handleIncomingPacket", logger.Fields{"remote_addr": remoteAddr.String()}).WithError(err).Warn("token request processing failed")
+			}
+		}
+		return
+	}
+
 	// Route packet to appropriate handler via the normal router
 	if err := l.router.RoutePacket(packet, remoteAddr); err != nil {
-		// Routing failed, check if this is a token request
-		if packet.MessageType == MessageTypeTokenRequest {
-			if err := l.processTokenRequest(packet, remoteAddr); err != nil {
-				// Gate rejections (NO_TOKEN_ISSUED) are already logged at Debug
-				// inside processTokenRequest — only surface genuine failures
-				// (WriteTo error, token generation failure) at WARN.
-				var oopsErr oops.OopsError
-				if !errors.As(err, &oopsErr) || oopsErr.Code() != "NO_TOKEN_ISSUED" {
-					atomic.AddUint64(&l.routingErrors, 1)
-					flog("handleIncomingPacket", logger.Fields{"remote_addr": remoteAddr.String()}).WithError(err).Warn("token request processing failed")
-				}
-			}
-			return
-		}
 		// Peer Test (7) and Hole Punch (11) are out-of-session by design:
 		// ssu2.rst §"Peer Test Process" sends messages 5-7 in a Peer Test
 		// message and §"Relay Process" step 5 sends the Hole Punch directly,

@@ -1228,10 +1228,9 @@ func isAllZero(b []byte) bool {
 // Two admission gates run before a token cache entry is allocated, to blunt
 // off-path spoofed-source flooding attacks:
 //
-//  1. First-sight: unless FirstSightRequired is disabled, a brand-new
-//     source address is recorded but declined. The peer must re-request to
-//     obtain a token. SSU2 clients retry TokenRequests per spec, so
-//     legitimate peers recover transparently.
+//  1. First-sight: if FirstSightRequired is enabled, a brand-new source
+//     address is recorded but declined. The peer must re-request to obtain a
+//     token.
 //  2. Global issuance rate: a single bucket caps total tokens/sec issued
 //     across all peers, backstopping the first-sight gate against any
 //     bypass and preventing issuance-rate amplification.
