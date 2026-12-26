@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
@@ -680,8 +681,13 @@ func (l *SSU2Listener) handleSessionRequestToken(packet *SSU2Packet, remoteAddr 
 
 func (l *SSU2Listener) handleSessionRequestTokenError(err error, packet *SSU2Packet, remoteAddr *net.UDPAddr) error {
 	cfg := l.config.Load()
-	if errors.Is(err, errNoTokenPresent) && cfg.RequireRetry {
-		if retryErr := l.processTokenRequest(packet, remoteAddr); retryErr != nil {
+	needsRetry := errors.Is(err, errNoTokenPresent) || errors.Is(err, errUnknownToken)
+	if needsRetry && cfg.RequireRetry {
+		retryErr := l.processTokenRequest(packet, remoteAddr)
+		if errors.Is(err, errUnknownToken) {
+			l.tokenCache.NoteRefused(sessionRequestToken(packet), remoteAddr, l.localUDPAddress())
+		}
+		if retryErr != nil {
 			return oops.Wrapf(retryErr, "failed to send Retry")
 		}
 		return oops.
@@ -690,7 +696,7 @@ func (l *SSU2Listener) handleSessionRequestTokenError(err error, packet *SSU2Pac
 			Errorf("sent Retry to %s, awaiting re-request with token", remoteAddr)
 	}
 
-	if !errors.Is(err, errNoTokenPresent) && cfg.RequireRetry {
+	if !needsRetry && cfg.RequireRetry {
 		return oops.
 			Code("TOKEN_VALIDATION_FAILED").
 			In("ssu2_listener").
@@ -1074,14 +1080,10 @@ func (l *SSU2Listener) registerAndQueueConn(conn *SSU2Conn, connID uint64, remot
 // Returns nil if the token is valid, errNoTokenPresent if it is absent/zero, or an error
 // describing the validation failure.
 func (l *SSU2Listener) validateSessionRequestToken(packet *SSU2Packet, remoteAddr *net.UDPAddr) error {
-	// The Token field occupies header bytes 24-31 of the 32-byte long header.
-	const tokenHeaderOffset = 24
-	if len(packet.Header) < tokenHeaderOffset+TokenSize {
+	token := sessionRequestToken(packet)
+	if token == nil {
 		return errNoTokenPresent
 	}
-
-	token := make([]byte, TokenSize)
-	copy(token, packet.Header[tokenHeaderOffset:tokenHeaderOffset+TokenSize])
 
 	// A zero token means Alice has not received one yet; §"Session Request" defines
 	// "Token :: 0 if not previously received from Bob".
@@ -1094,17 +1096,9 @@ func (l *SSU2Listener) validateSessionRequestToken(packet *SSU2Packet, remoteAdd
 	// timestamp check here (§"Tokens": "Tokens may only be used once").
 	local := l.localUDPAddress()
 	if !l.tokenCache.ConsumeToken(token, remoteAddr, local) {
-		// A presented-but-invalid token is not the token we issued for this
-		// address. ssu2.md §"Handshake Retransmission" -> "### Retry":
-		//
-		//   "If a second Session Request message is received with a different but
-		//    still-invalid token, drop the pending session and do not respond."
-		//
-		// So the outstanding token (the pending session's state) is discarded here,
-		// and the caller responds with nothing. A later Session Request repeating the
-		// previously issued token must NOT be accepted once the pending session has
-		// been dropped.
-		l.tokenCache.DeleteToken(remoteAddr, local)
+		if l.tokenCache.RefuseToken(token, remoteAddr, local) {
+			return errUnknownToken
+		}
 		return oops.
 			Code("INVALID_TOKEN").
 			In("ssu2_listener").
@@ -1113,6 +1107,16 @@ func (l *SSU2Listener) validateSessionRequestToken(packet *SSU2Packet, remoteAdd
 	}
 
 	return nil
+}
+
+// sessionRequestToken returns the Token field, bytes 24-31 of the long header, or
+// nil if the header is too short.
+func sessionRequestToken(packet *SSU2Packet) []byte {
+	const tokenHeaderOffset = 24
+	if len(packet.Header) < tokenHeaderOffset+TokenSize {
+		return nil
+	}
+	return bytes.Clone(packet.Header[tokenHeaderOffset : tokenHeaderOffset+TokenSize])
 }
 
 // replayCacheTTLFloor bounds the replay cache when MaxClockSkew is unset.

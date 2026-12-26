@@ -577,8 +577,34 @@ func TestSSU2Listener_ValidateSessionRequestToken(t *testing.T) {
 
 		// "Tokens may only be used once."
 		err = listener.validateSessionRequestToken(sessionRequestWithToken(token), remoteAddr)
-		assert.Error(t, err, "token must be single-use")
-		assert.Contains(t, err.Error(), "token validation failed")
+		assert.ErrorIs(t, err, errUnknownToken, "token must be single-use")
+	})
+
+	t.Run("UnknownTokenGetsRetry", func(t *testing.T) {
+		listener := createTestListener(t)
+		defer listener.Close()
+		cfg := listener.config.Load()
+		cfg.RequireRetry, cfg.FirstSightRequired = true, false
+		cfg.IntroKey = make([]byte, HeaderKeySize)
+		remoteAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 12345}
+		send := func(b byte) error {
+			return listener.handleSessionRequestToken(sessionRequestWithToken(bytes.Repeat([]byte{b}, TokenSize)), remoteAddr)
+		}
+
+		for range 2 {
+			err := send(1)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "sent Retry")
+		}
+		token, err := listener.tokenCache.GenerateToken(remoteAddr, listener.localUDPAddress())
+		require.NoError(t, err)
+
+		// "If a second Session Request message is received with a different but
+		// still-invalid token, drop the pending session and do not respond."
+		err = send(2)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pending session dropped")
+		assert.False(t, listener.tokenCache.ValidateToken(token, remoteAddr, listener.localUDPAddress()))
 	})
 
 	t.Run("WrongTokenFails", func(t *testing.T) {
