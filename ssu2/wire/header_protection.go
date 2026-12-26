@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/binary"
 	"sync"
 
@@ -283,6 +284,20 @@ func (hp *HeaderProtector) RevealDestConnID(packet []byte) (uint64, bool) {
 		unmasked[i] = packet[i] ^ mask[i]
 	}
 	return binary.BigEndian.Uint64(unmasked), true
+}
+
+// MasksDestConnIDLike reports whether hp and other mask the destination
+// connection ID with the same key, so RevealDestConnID gives the same result.
+func (hp *HeaderProtector) MasksDestConnIDLike(other *HeaderProtector) bool {
+	if hp == other {
+		return true
+	}
+	other.mu.RLock()
+	key := bytes.Clone(other.kHeader1)
+	other.mu.RUnlock()
+	hp.mu.RLock()
+	defer hp.mu.RUnlock()
+	return bytes.Equal(hp.kHeader1, key)
 }
 
 // DecryptHeader decrypts the header bytes of an SSU2 packet in place.

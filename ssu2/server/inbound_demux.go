@@ -55,7 +55,11 @@ type AcceptedSessionRegistry struct {
 	// sessions maps connID → AcceptedSession
 	sessions map[uint64]*AcceptedSession
 
-	// mu protects the sessions map
+	// connIDProtectors has one protector for each key that masks connection IDs.
+	// That key is our intro key, so there is only one unless it was replaced.
+	connIDProtectors []*HeaderProtector
+
+	// mu protects sessions and connIDProtectors
 	mu sync.RWMutex
 
 	// maxSessions caps the number of entries (0 = no cap).
@@ -136,6 +140,7 @@ func (r *AcceptedSessionRegistry) SetSessionConfirmedProtector(connID uint64, pr
 			Errorf("session not found in accepted registry for SessionConfirmed protector update")
 	}
 	entry.sessionConfirmedProtector = protector
+	r.addConnIDProtector(protector)
 	return nil
 }
 
@@ -163,30 +168,43 @@ func (r *AcceptedSessionRegistry) SetDataPhaseProtector(connID uint64, protector
 			Errorf("session not found in accepted registry for data-phase protector update")
 	}
 	entry.dataInboundProtector = protector
+	r.addConnIDProtector(protector)
 	return nil
 }
 
-// TrialDeobfuscate attempts header-protection removal on packetData against
-// every registered session's available protectors (SessionConfirmed and/or
-// data-phase inbound).  Because bytes 0–7 are XOR-masked, the dest conn ID
-// cannot be read before deobfuscation; this method tries each candidate in
-// turn, accepting the first whose decrypted bytes 0–7 equal that session's
-// connID.
+// addConnIDProtector keeps protector if it uses a new key for connection IDs.
+// r.mu must be held.
+func (r *AcceptedSessionRegistry) addConnIDProtector(protector *HeaderProtector) {
+	for _, known := range r.connIDProtectors {
+		if known.MasksDestConnIDLike(protector) {
+			return
+		}
+	}
+	r.connIDProtectors = append(r.connIDProtectors, protector)
+}
+
+// TrialDeobfuscate removes the header protection of packetData if it is for a
+// registered session. Our intro key, which all sessions share, reveals the
+// destination connection ID, and that tells which session's protectors
+// (SessionConfirmed and/or data-phase inbound) to try.
 //
-// Returns (conn, deobfuscated, nil) on the first match.
+// Returns (conn, deobfuscated, nil) on a match.
 // Returns (nil, nil, nil) when no session matches.
 func (r *AcceptedSessionRegistry) TrialDeobfuscate(packetData []byte) (*session.SSU2Conn, []byte, error) {
-	flog("AcceptedSessionRegistry.TrialDeobfuscate").Debug("Trial-deobfuscating against accepted sessions")
-	if len(packetData) < 8 {
-		return nil, nil, nil
-	}
-
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	// Data goes first: with the wrong protector, the type byte still matches for 1 in
-	// 256 packets, and the data protector is only installed after the handshake.
-	for _, entry := range r.sessions {
+	for _, protector := range r.connIDProtectors {
+		connID, ok := protector.RevealDestConnID(packetData)
+		if !ok {
+			continue
+		}
+		entry, ok := r.sessions[connID]
+		if !ok {
+			continue
+		}
+		// Data goes first: with the wrong protector, the type byte still matches for 1 in
+		// 256 packets, and the data protector is only installed after the handshake.
 		if conn, data := trialDeobfuscateWithProtector(entry.dataInboundProtector, entry.conn, entry.connID, MessageTypeData, packetData); conn != nil {
 			return conn, data, nil
 		}

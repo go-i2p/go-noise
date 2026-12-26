@@ -61,9 +61,11 @@ func (l *SSU2Listener) initHeaderProtection(config *SSU2Config) error {
 //  4. Unprotected header read, out-of-session types only (spec step 2)
 //
 // For cases 2 and 3 the raw dest conn ID (bytes 0–7) CANNOT be used as a lookup
-// key because header protection XOR-masks those bytes.  TrialDeobfuscate tries
-// every registered session's protectors in turn and accepts the first whose
-// decrypted dest conn ID matches the session's own conn ID.
+// key because header protection XOR-masks those bytes. For replies to our dials,
+// TrialDeobfuscate tries every pending session's protectors and accepts the first
+// whose decrypted dest conn ID matches the session's own conn ID. For accepted
+// sessions our intro key reveals the conn ID.
+//
 // parseInboundPacket de-obfuscates and parses one received datagram, stamping
 // the peer's actual source address and address family onto the returned packet.
 //
