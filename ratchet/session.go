@@ -18,6 +18,18 @@ import (
 // §"Multiple NS Messages" allows dropping NS to avoid resource exhaustion.
 const maxPendingNSReplies = 8
 
+// maxPendingNS bounds how many unanswered New Session messages an initiator can
+// read the reply to, per peer. It must hold everything a fast sender sends before
+// the first reply can arrive.
+const maxPendingNS = 1024
+
+// pendingNS is a New Session message that is waiting for its reply.
+type pendingNS struct {
+	hs     *noiseHandshakeState
+	tags   [][8]byte
+	sentAt time.Time
+}
+
 // Session represents an active encrypted session with a remote destination.
 //
 // A session is the long-lived, encrypted conversation between two I2P
@@ -171,6 +183,8 @@ type Session struct {
 	// state. Overwriting it meant at most one NSR could ever be accepted, so a
 	// lost first NSR left the session unusable (audit finding R-08).
 	pendingNSRs map[[8]byte]*noiseHandshakeState
+	// pendingNS lists the messages behind pendingNSRs, oldest first.
+	pendingNS []pendingNS
 
 	// sendKeyID is the current send-direction DH ratchet key ID.
 	// Incremented each time we generate a new forward key.
@@ -354,21 +368,5 @@ func (s *Session) clearNSRReplyQueue() {
 		}
 		delete(s.pendingNSRs, tag)
 	}
-}
-
-// pendingNSCount returns how many distinct New Session messages this session is
-// holding reply state for.
-//
-// pendingNSRs is keyed by NSR tag, and an initiator registers the whole expected
-// reply window per NS (see registerNSRTagLocked), so the map holds several tags
-// per New Session. The §"Multiple NS Messages" resource limit is about the number
-// of NS messages, so it must be measured by distinct states, not tag entries.
-//
-// Must be called with session.mu held.
-func (s *Session) pendingNSCount() int {
-	seen := make(map[*noiseHandshakeState]struct{}, len(s.pendingNSRs))
-	for _, hs := range s.pendingNSRs {
-		seen[hs] = struct{}{}
-	}
-	return len(seen)
+	s.pendingNS = nil
 }
