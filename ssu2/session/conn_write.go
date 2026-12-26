@@ -300,9 +300,10 @@ func (h *SSU2Conn) writeBlockWithNumber(block *SSU2Block) (uint32, error) {
 	packet.Payload = payload
 
 	// Enqueue for sending
+	pktNum := packet.PacketNumber // the send loop may change it
 	select {
 	case h.sendQueue <- packet:
-		return packet.PacketNumber, nil
+		return pktNum, nil
 	case <-h.closeChan:
 		return 0, oops.Errorf("connection closed")
 	case <-h.getWriteDeadline():
@@ -320,40 +321,80 @@ func (h *SSU2Conn) sendLoop() {
 	defer h.wg.Done()
 
 	for {
+		// Lost packets go first.
+		queue := h.sendQueue
+		if len(h.resendQueue) > 0 {
+			queue = h.resendQueue
+		}
 		select {
-		case packet := <-h.sendQueue:
-			// I2P-004: sendLoop runs on its own goroutine with no upstream recover
-			// seam, and the packet it transmits carries state derived from remote
-			// input (the congestion window, the packet the peer is acking). A panic
-			// here would otherwise kill the whole router process. recoverTick keeps
-			// the loop alive; a panic costs one dropped packet, not the process.
-			recoverTick("sendLoop", func() {
-				// Congestion/pacing gate. ssu2.md §"Congestion Control" points at
-				// RFC 9002, whose §7.2 requires a sender to respect the congestion
-				// window before releasing a packet. Without this check the controller
-				// computes a cwnd that nothing obeys, and the immediate-ACK heuristic
-				// that reads AvailableWindow() can never see a full window.
-				//
-				// ACK-only packets are explicitly exempt — §"Congestion Control":
-				// "ACK-only data packets … are not congestion-controlled" — so
-				// blocking on the window can never deadlock the peer's loss recovery.
-				if err := h.waitForWindow(packet); err != nil {
-					flog("sendLoop", logger.Fields{"pktNum": packet.PacketNumber, "error": err.Error()}).
-						Debug("dropping packet: congestion window stayed closed")
-					h.retireDroppedPacket(packet)
-					return
-				}
-
-				if err := h.sendPacketDirect(packet); err != nil {
-					h.writeErrors.Add(1)
-					flog("sendLoop", logger.Fields{"pktNum": packet.PacketNumber, "error": err}).Error("UDP write failed")
-					return
-				}
-			})
+		case packet := <-h.resendQueue:
+			h.sendQueued(packet)
+		case packet := <-queue:
+			h.sendQueued(packet)
 		case <-h.closeChan:
 			return
 		}
 	}
+}
+
+// sendQueued sends one queued packet once the congestion window allows it.
+func (h *SSU2Conn) sendQueued(packet *SSU2Packet) {
+	// I2P-004: sendLoop runs on its own goroutine with no upstream recover
+	// seam, and the packet it transmits carries state derived from remote
+	// input (the congestion window, the packet the peer is acking). A panic
+	// here would otherwise kill the whole router process. recoverTick keeps
+	// the loop alive; a panic costs one dropped packet, not the process.
+	recoverTick("sendLoop", func() {
+		// Congestion/pacing gate. ssu2.md §"Congestion Control" points at
+		// RFC 9002, whose §7.2 requires a sender to respect the congestion
+		// window before releasing a packet. Without this check the controller
+		// computes a cwnd that nothing obeys, and the immediate-ACK heuristic
+		// that reads AvailableWindow() can never see a full window.
+		//
+		// ACK-only packets are explicitly exempt — §"Congestion Control":
+		// "ACK-only data packets … are not congestion-controlled" — so
+		// blocking on the window can never deadlock the peer's loss recovery.
+		if err := h.waitForWindow(packet); err != nil {
+			flog("sendLoop", logger.Fields{"pktNum": packet.PacketNumber, "error": err.Error()}).
+				Debug("dropping packet")
+			return
+		}
+
+		h.renumberStalePacket(packet)
+		if err := h.sendPacketDirect(packet); err != nil {
+			h.writeErrors.Add(1)
+			flog("sendLoop", logger.Fields{"pktNum": packet.PacketNumber, "error": err}).Error("UDP write failed")
+			return
+		}
+	})
+}
+
+// maxPacketNumberLag is how far a packet number may be behind the newest one when
+// the packet is sent. Receivers drop packets as too old after about 256 numbers.
+const maxPacketNumberLag = 128
+
+// renumberStalePacket gives a packet a new number if it waited so long for the
+// congestion window that the peer would drop it as too old. ACKs don't wait, and
+// each of them takes a number.
+func (h *SSU2Conn) renumberStalePacket(packet *SSU2Packet) {
+	if packet.MessageType != MessageTypeData || len(packet.Header) < ShortHeaderSize {
+		return
+	}
+	h.sendSeqMutex.Lock()
+	lag := h.sendSequence - packet.PacketNumber
+	h.sendSeqMutex.Unlock()
+	if lag <= maxPacketNumberLag {
+		return
+	}
+
+	old := packet.PacketNumber
+	packet.PacketNumber = h.nextSendSequence()
+	binary.BigEndian.PutUint32(packet.Header[8:12], packet.PacketNumber)
+
+	h.migrationMutex.Lock()
+	migration := h.migration
+	h.migrationMutex.Unlock()
+	migration.rekey(old, packet.PacketNumber)
 }
 
 // retransmitLoop periodically scans pendingPackets for RTO expiry and
@@ -485,9 +526,9 @@ func (h *SSU2Conn) retransmitExpired() {
 	}
 
 	for _, packet := range requeued {
-		// Best-effort re-enqueue; drop if sendQueue is full
+		// Best-effort re-enqueue; drop if resendQueue is full
 		select {
-		case h.sendQueue <- packet:
+		case h.resendQueue <- packet:
 		default:
 		}
 	}
@@ -551,30 +592,21 @@ func wirePacketSize(packet *SSU2Packet) int {
 	return n
 }
 
-// waitForWindow pauses until this packet fits inside the congestion window, the
-// connection closes, or the wait exceeds the retransmission timeout.
+// waitForWindow pauses until this packet fits inside the congestion window or the
+// connection closes.
 //
 // Holding the packet here (rather than re-queueing it) keeps outbound ordering
 // intact, which is what a congestion gate means: RFC 9002 §7.2 paces the
 // packets already in flight and sends no new ones while the window is full.
 //
-// The RTO bound prevents a permanently closed window (a peer that stopped
-// acknowledging) from wedging the send loop forever; the packet is then dropped
-// and the I2NP layer's own message retransmission recovers it.
+// The window can't stay closed forever: retransmitExpired gives up on packets that
+// the peer doesn't acknowledge, which takes them out of the in-flight total.
 func (h *SSU2Conn) waitForWindow(packet *SSU2Packet) error {
 	if !h.congestionBlocked(packet) {
 		return nil
 	}
 
-	deadline := time.Now().Add(h.rttEstimator.GetRTO())
 	for h.congestionBlocked(packet) {
-		if !time.Now().Before(deadline) {
-			return oops.
-				Code("CONGESTION_WINDOW_CLOSED").
-				In("ssu2").
-				With("pkt_num", packet.PacketNumber).
-				Errorf("congestion window stayed closed for one RTO")
-		}
 		timer := time.NewTimer(windowWaitInterval)
 		select {
 		case <-h.windowOpen():
@@ -613,12 +645,6 @@ func (h *SSU2Conn) signalWindowOpen() {
 	default:
 	}
 }
-
-// retireDroppedPacket is called for a packet dropped while waiting for window
-// space. Nothing was added to bytes-in-flight yet (that happens on send), so
-// there is nothing to release; the hook exists so the send path's drop site and
-// its accounting stay together if that changes.
-func (h *SSU2Conn) retireDroppedPacket(packet *SSU2Packet) {}
 
 // sendPacketDirect sends a packet directly to the peer.
 // For data packets in the established state, the payload is encrypted with AEAD.

@@ -207,7 +207,10 @@ type SSU2Conn struct {
 
 	// Packet management
 	sendQueue chan *SSU2Packet
-	recvQueue chan *SSU2Packet
+
+	// resendQueue holds lost packets, which go out before new ones
+	resendQueue chan *SSU2Packet
+	recvQueue   chan *SSU2Packet
 	// sendSequence is the next outbound data-phase packet number. For a
 	// responder it starts at 0; for an initiator it starts at 1 because
 	// Session Confirmed already consumed number 0. See
@@ -700,6 +703,7 @@ func assembleSSU2Conn(
 		forceDestroy:         make(chan struct{}),
 		closedMessageChan:    closedChan,
 		sendQueue:            make(chan *SSU2Packet, 64),
+		resendQueue:          make(chan *SSU2Packet, 1024),
 		recvQueue:            make(chan *SSU2Packet, 64),
 		pendingPackets:       make(map[uint32]*PendingPacket),
 		lastActivity:         time.Now(),

@@ -55,7 +55,7 @@ func transmitQueued(t *testing.T, conn *SSU2Conn, underlying *mockPacketConn) in
 	sent := 0
 	for {
 		select {
-		case packet := <-conn.sendQueue:
+		case packet := <-conn.resendQueue:
 			require.NoError(t, conn.sendPacketDirect(packet))
 			requireWritten(t, underlying)
 			sent++

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/binary"
 	"net"
 	"testing"
 	"time"
@@ -265,4 +266,57 @@ func TestCongestion_RetransmitReleasesAccountingOnAbandon(t *testing.T) {
 
 	assert.Equal(t, 0, conn.congestionController.GetBytesInFlight(),
 		"an abandoned packet must be removed from bytes-in-flight")
+}
+
+// TestCongestion_PacketsAreHeldForWindow verifies that a packet is still sent when
+// the window opens after more than one retransmission timeout.
+func TestCongestion_PacketsAreHeldForWindow(t *testing.T) {
+	conn, _ := newCCFixture(t, 9062, 9061)
+	conn.congestionController.OnPacketSent(conn.congestionController.GetCWND())
+	packet := conn.newDataPacket()
+	packet.Payload = []byte{BlockTypeI2NPMessage, 0, 200}
+
+	done := make(chan error, 1)
+	go func() { done <- conn.waitForWindow(packet) }()
+	select {
+	case err := <-done:
+		t.Fatalf("gave up on the packet: %v", err)
+	case <-time.After(conn.rttEstimator.GetRTO() + 200*time.Millisecond):
+	}
+	conn.congestionController.OnAck(conn.congestionController.GetCWND())
+	conn.signalWindowOpen()
+	assert.NoError(t, <-done)
+}
+
+// TestRetransmitExpired_FullSendQueue verifies that lost packets are sent again when
+// the queue of new packets is full.
+func TestRetransmitExpired_FullSendQueue(t *testing.T) {
+	conn, underlying := initiatorFixture(t, 9064, 9063, 0)
+	sendDataPacket(t, conn, underlying, NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 40)))
+	for _, entry := range conn.pendingPackets {
+		entry.NextRetry = time.Now().Add(-time.Second)
+	}
+	for range cap(conn.sendQueue) {
+		conn.sendQueue <- conn.newDataPacket()
+	}
+
+	conn.retransmitExpired()
+	assert.Equal(t, 1, transmitQueued(t, conn, underlying))
+}
+
+// TestRenumberStalePacket verifies that a packet that waited long gets a new number,
+// as the peer would drop it as too old.
+func TestRenumberStalePacket(t *testing.T) {
+	conn, _ := newCCFixture(t, 9066, 9065)
+	packet := conn.newDataPacket()
+	for range maxPacketNumberLag - 1 {
+		conn.nextSendSequence()
+	}
+	conn.renumberStalePacket(packet)
+	assert.Equal(t, uint32(0), packet.PacketNumber)
+
+	conn.nextSendSequence()
+	conn.renumberStalePacket(packet)
+	assert.Equal(t, uint32(maxPacketNumberLag+1), packet.PacketNumber)
+	assert.Equal(t, packet.PacketNumber, binary.BigEndian.Uint32(packet.Header[8:12]))
 }
