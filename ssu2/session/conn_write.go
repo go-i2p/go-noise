@@ -944,7 +944,13 @@ func (h *SSU2Conn) notePacketLosses(numbers []uint32) {
 		if !ok || entry.LossReported {
 			continue
 		}
+		// It may still be on its way (RFC 9002 §6.1.2). Packets don't leave in the
+		// order of their numbers: ACKs overtake those that wait for the window.
+		if rtt := h.rttEstimator.GetSmoothedRTT(); rtt == 0 || time.Since(entry.SentTime) < rtt*9/8 {
+			continue
+		}
 		entry.LossReported = true
+		entry.NextRetry = time.Now()
 		fresh++
 	}
 	h.pendingMutex.Unlock()
@@ -967,6 +973,7 @@ func (h *SSU2Conn) retireAckedPackets(numbers []uint32) {
 
 	h.pendingMutex.Lock()
 	ackedBytes := 0
+	var newest time.Time
 	for _, num := range numbers {
 		entry, ok := h.pendingPackets[num]
 		if !ok {
@@ -975,9 +982,16 @@ func (h *SSU2Conn) retireAckedPackets(numbers []uint32) {
 		if !entry.AckOnly {
 			ackedBytes += entry.WireSize
 		}
+		if entry.SentTime.After(newest) {
+			newest = entry.SentTime
+		}
 		delete(h.pendingPackets, num)
 	}
 	h.pendingMutex.Unlock()
+
+	if !newest.IsZero() {
+		h.rttEstimator.Update(time.Since(newest))
+	}
 
 	if ackedBytes > 0 && h.congestionController != nil {
 		h.congestionController.OnAck(ackedBytes)

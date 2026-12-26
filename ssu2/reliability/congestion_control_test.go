@@ -565,3 +565,32 @@ func TestCongestionController_BWE_RTOUsesBWE(t *testing.T) {
 	assert.GreaterOrEqual(t, cc.GetSSThresh(), MinCongestionWindow)
 	assert.Equal(t, SlowStart, cc.GetState())
 }
+
+// TestCongestionController_LeavesRecovery verifies that the window grows again once
+// packets sent after a loss are acknowledged.
+func TestCongestionController_LeavesRecovery(t *testing.T) {
+	rtt := NewRTTEstimator()
+	rtt.Update(20 * time.Millisecond)
+	cc := NewCongestionController(rtt)
+
+	cc.OnPacketLoss()
+	reduced := cc.GetCWND()
+	cc.OnAck(reduced)
+	assert.Equal(t, Recovery, cc.GetState(), "this packet was sent before the loss")
+
+	time.Sleep(30 * time.Millisecond)
+	for range 4 {
+		cc.OnAck(reduced)
+	}
+	assert.Greater(t, cc.GetCWND(), reduced)
+}
+
+// TestCongestionController_CanSendWithNothingInFlight verifies that a packet larger
+// than the window can be sent when none is outstanding.
+func TestCongestionController_CanSendWithNothingInFlight(t *testing.T) {
+	cc := NewCongestionController(nil)
+	cc.SetCWND(MinCongestionWindow)
+	assert.True(t, cc.CanSend(MaxPacketSizeIPv4))
+	cc.OnPacketSent(100)
+	assert.False(t, cc.CanSend(MaxPacketSizeIPv4))
+}

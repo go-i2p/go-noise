@@ -136,6 +136,8 @@ func TestCongestion_NACKReportsLossOnce(t *testing.T) {
 
 	i2np := NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 200))
 	sendDataPacket(t, conn, underlying, i2np)
+	conn.rttEstimator.Update(100 * time.Millisecond)
+	conn.pendingPackets[0].SentTime = time.Now().Add(-200 * time.Millisecond)
 
 	before := conn.congestionController.GetCWND()
 
@@ -154,6 +156,39 @@ func TestCongestion_NACKReportsLossOnce(t *testing.T) {
 	conn.notePacketLosses(nums)
 	assert.Equal(t, after, conn.congestionController.GetCWND(),
 		"a packet already reported lost must not trigger a second congestion event")
+}
+
+// TestCongestion_NACKBeforeOneRoundTripIsNotLoss verifies that a packet the peer
+// can't have acknowledged yet is not taken for lost, and that a lost one is sent
+// again without waiting for the retransmission timeout.
+func TestCongestion_NACKBeforeOneRoundTripIsNotLoss(t *testing.T) {
+	conn, underlying := newCCFixture(t, 9046, 9045)
+	sendDataPacket(t, conn, underlying, NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 200)))
+	conn.rttEstimator.Update(100 * time.Millisecond)
+	before := conn.congestionController.GetCWND()
+
+	conn.notePacketLosses([]uint32{0})
+	assert.Equal(t, before, conn.congestionController.GetCWND())
+	assert.True(t, conn.pendingPackets[0].NextRetry.After(time.Now()))
+
+	conn.pendingPackets[0].SentTime = time.Now().Add(-200 * time.Millisecond)
+	conn.notePacketLosses([]uint32{0})
+	assert.Less(t, conn.congestionController.GetCWND(), before)
+	assert.False(t, conn.pendingPackets[0].NextRetry.After(time.Now()))
+}
+
+// TestCongestion_AckMeasuresRoundTrip verifies that ACKs update the round-trip time.
+func TestCongestion_AckMeasuresRoundTrip(t *testing.T) {
+	conn, underlying := newCCFixture(t, 9050, 9049)
+	for range 2 {
+		sendDataPacket(t, conn, underlying, NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 200)))
+	}
+	conn.pendingPackets[0].SentTime = time.Now().Add(-10 * time.Second)
+	conn.pendingPackets[1].SentTime = time.Now().Add(-300 * time.Millisecond)
+
+	// The first packet was received long ago, but its ACK got lost.
+	conn.retireAckedPackets([]uint32{1, 0})
+	assert.InDelta(t, 0.3, conn.rttEstimator.GetSmoothedRTT().Seconds(), 0.1)
 }
 
 // TestCongestion_WindowGateBlocksSend covers ssu2.md §"Congestion Control" ->
