@@ -130,3 +130,45 @@ func TestBuildTerminationReceivedBlockContents(t *testing.T) {
 	assert.Equal(t, byte(1), termData[8], "reason 1 is Termination Received")
 	assert.Len(t, termData, 9, "minimum Termination block is 9 bytes")
 }
+
+// TestSetDataHandlerCallbacks_KeepsInternalHandlers verifies that callbacks set
+// on an established connection don't replace the connection's own handlers.
+func TestSetDataHandlerCallbacks_KeepsInternalHandlers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*SSU2Conn, DataHandlerCallbacks)
+	}{
+		{"set before the handshake", func(c *SSU2Conn, cbs DataHandlerCallbacks) {
+			c.SetDataHandlerCallbacks(cbs)
+			c.wireDataCallbacks()
+		}},
+		{"set after the handshake", func(c *SSU2Conn, cbs DataHandlerCallbacks) {
+			c.wireDataCallbacks()
+			c.SetDataHandlerCallbacks(cbs)
+		}},
+		{"set twice after the handshake", func(c *SSU2Conn, cbs DataHandlerCallbacks) {
+			c.wireDataCallbacks()
+			c.SetDataHandlerCallbacks(DataHandlerCallbacks{})
+			c.SetDataHandlerCallbacks(cbs)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, sock := establishedConnForTermination(t)
+			terminated := 0
+			tc.setup(conn, DataHandlerCallbacks{
+				OnTermination: func(uint64, uint8, []byte) { terminated++ },
+			})
+
+			cbs := conn.dataHandler.getCallbacks()
+			assert.NotNil(t, cbs.OnCongestion)
+			assert.NotNil(t, cbs.OnPathChallenge)
+			assert.NotNil(t, cbs.OnPathResponse)
+			assert.NotNil(t, cbs.OnNewToken)
+
+			cbs.OnTermination(0, uint8(TerminationNormalClose), nil)
+			assert.Equal(t, 1, terminated)
+			time.Sleep(50 * time.Millisecond)
+			assert.Len(t, sock.writeChan, 1, "the termination must be acknowledged once")
+		})
+	}
+}

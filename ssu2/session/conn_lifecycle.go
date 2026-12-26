@@ -368,11 +368,13 @@ func (h *SSU2Conn) SendStats() map[string]uint64 {
 // received during the data phase. Call before Handshake() completes to ensure
 // callbacks are active from the first data packet. Safe to call concurrently
 // with an active connection; updates take effect on the next inbound packet.
-// SetDataHandlerCallbacks wires application-level callbacks for SSU2 block types
-// received during the data phase. Call before Handshake() completes to ensure
-// callbacks are active from the first data packet. Safe to call concurrently
-// with an active connection; updates take effect on the next inbound packet.
+// The connection's own handlers stay in place.
 func (h *SSU2Conn) SetDataHandlerCallbacks(cbs DataHandlerCallbacks) {
+	h.callbackMutex.Lock()
+	defer h.callbackMutex.Unlock()
+	if h.callbacksWired {
+		h.addInternalCallbacks(&cbs)
+	}
 	h.dataHandler.SetCallbacks(cbs)
 }
 

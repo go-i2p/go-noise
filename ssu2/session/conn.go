@@ -484,6 +484,10 @@ type SSU2Conn struct {
 	// "exit the closing phase" — after that, no further retransmissions.
 	closingPeerAcked atomic.Bool
 
+	// callbackMutex guards changes to the dataHandler's callbacks.
+	callbackMutex  sync.Mutex
+	callbacksWired bool
+
 	// windowSignal wakes a sender parked in waitForWindow when the congestion
 	// window gains room. Guarded by windowMutex.
 	windowSignal chan struct{}
