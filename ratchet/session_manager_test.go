@@ -2034,9 +2034,8 @@ func TestReplenishTagWindowOutsideLock_ReplenishesCorrectly(t *testing.T) {
 	sender, receiver := createLinkedManagers(t)
 	destHash := mustBootstrapSession(t, sender, receiver)
 
-	// Exchange enough messages to trigger at least 3 tag window replenishments
-	// (each replenishment fires when pendingTags < tagReplenishThreshold, i.e.
-	// roughly every 13 messages). The count stays well below nextKeyTagThreshold
+	// Exchange more messages than the first window has tags. The count stays well
+	// below nextKeyTagThreshold
 	// (4096) so no DH ratchet rotation fires mid-test; rotation is covered by
 	// TestDHRatchetRotationPreservesInterop and TestNextKeyExchange_FullFlow.
 	const n = 45

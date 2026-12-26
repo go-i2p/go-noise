@@ -122,7 +122,7 @@ func (sm *SessionManager) lookupSessionByTag(tag [8]byte) (*Session, *uint32) {
 // Returns:
 //
 //	valid          — false if the session has expired; callers should discard it.
-//	needsReplenish — true when pendingTags falls below tagReplenishThreshold.
+//	needsReplenish — true when the look-ahead is shorter than its target.
 func (sm *SessionManager) validateAndConsumeTagFromSession(session *Session, tag [8]byte) (valid, needsReplenish bool) {
 	flog("validateAndConsumeTagFromSession").Debug("Validating and consuming tag from session")
 	session.mu.Lock()
@@ -140,7 +140,7 @@ func (sm *SessionManager) validateAndConsumeTagFromSession(session *Session, tag
 		session.usedRecvTags++
 		session.newestRecvCounter = max(session.newestRecvCounter, session.recvTagCounter[tag]+1)
 	}
-	return true, tagsAhead(session) < tagReplenishThreshold(session.usedRecvTags, session.recvTagsetIndex)
+	return true, tagsAhead(session) < targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex)
 }
 
 // isSessionValid reports whether a session is still within its lifetime.

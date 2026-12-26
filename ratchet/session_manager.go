@@ -223,16 +223,6 @@ func (sm *SessionManager) RegisterOneTimeKey(tag [8]byte, key [32]byte) {
 	flog("RegisterOneTimeKey", logger.Fields{"tag": fmt.Sprintf("%x", tag)}).Debug("Registered one-time garlic reply key")
 }
 
-// tagReplenishThreshold computes the minimum number of pending tags remaining
-// after which replenishment is triggered. The threshold is half the current
-// target window size, so it grows with the window.
-//
-// Java I2P (RatchetTagSet.addTags): replenishment is triggered when
-// remaining < lookAhead/2, where lookAhead is the dynamic target.
-func tagReplenishThreshold(n uint32, tagsetIndex int) int {
-	return targetTagWindowSize(n, tagsetIndex) / 2
-}
-
 // replenishTagWindowOutsideLock, installGeneratedTagsLocked,
 // and generateTagWindow are tag management methods retained in this file for orchestration.
 

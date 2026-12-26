@@ -200,6 +200,27 @@ func TestReceiveWindow_LostMessages(t *testing.T) {
 	}
 }
 
+// TestReceiveWindow_LostRun verifies that a session survives as many lost
+// messages in a row as it does in Java I2P.
+func TestReceiveWindow_LostRun(t *testing.T) {
+	for received, lost := range map[int]int{0: 23, 50: 48, 200: 123, 1000: 319} {
+		t.Run(fmt.Sprintf("after %d messages", received), func(t *testing.T) {
+			alice, bob := createLinkedManagers(t)
+			destHash := mustBootstrapSession(t, alice, bob)
+
+			for i := 0; i < received+lost+10; i++ {
+				enc, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, []byte("message"))
+				require.NoError(t, err)
+				if i >= received && i < received+lost {
+					continue
+				}
+				_, _, _, err = bob.DecryptGarlicMessage(enc)
+				require.NoError(t, err, "message %d", i)
+			}
+		})
+	}
+}
+
 // TestReceiveWindow_LateMessage verifies that a message up to recvWindowSize
 // behind the newest one is still accepted.
 func TestReceiveWindow_LateMessage(t *testing.T) {
