@@ -184,11 +184,13 @@ func (r *AcceptedSessionRegistry) TrialDeobfuscate(packetData []byte) (*session.
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	// Data goes first: with the wrong protector, the type byte still matches for 1 in
+	// 256 packets, and the data protector is only installed after the handshake.
 	for _, entry := range r.sessions {
-		if conn, data := trialDeobfuscateWithProtector(entry.sessionConfirmedProtector, entry.conn, entry.connID, MessageTypeSessionConfirmed, packetData); conn != nil {
+		if conn, data := trialDeobfuscateWithProtector(entry.dataInboundProtector, entry.conn, entry.connID, MessageTypeData, packetData); conn != nil {
 			return conn, data, nil
 		}
-		if conn, data := trialDeobfuscateWithProtector(entry.dataInboundProtector, entry.conn, entry.connID, MessageTypeData, packetData); conn != nil {
+		if conn, data := trialDeobfuscateWithProtector(entry.sessionConfirmedProtector, entry.conn, entry.connID, MessageTypeSessionConfirmed, packetData); conn != nil {
 			return conn, data, nil
 		}
 	}
