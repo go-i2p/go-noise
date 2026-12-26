@@ -170,6 +170,11 @@ type SSU2Conn struct {
 	// Path validation for connection migration
 	pathValidator *PathValidator
 
+	// pathChallenge identifies the last path validation we started. Another one
+	// starts only once it has ended.
+	pathChallenge      []byte
+	pathChallengeMutex sync.Mutex
+
 	// Connection state
 	state      ConnState
 	stateMutex sync.RWMutex

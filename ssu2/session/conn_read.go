@@ -484,8 +484,18 @@ func (h *SSU2Conn) shouldValidateMigratedAddress(udpAddr *net.UDPAddr) bool {
 	return addrChanged && h.pathValidator != nil
 }
 
+// initiatePathValidation starts validating udpAddr unless a validation is already
+// running. Every packet from the new address gets here until it is validated, and
+// a challenge for each would make the peer answer each.
 func (h *SSU2Conn) initiatePathValidation(udpAddr *net.UDPAddr) {
-	if _, err := h.pathValidator.InitiatePathValidation(udpAddr); err != nil {
+	h.pathChallengeMutex.Lock()
+	defer h.pathChallengeMutex.Unlock()
+	if _, pending := h.pathValidator.GetChallenge(h.pathChallenge); pending {
+		return
+	}
+	challenge, err := h.pathValidator.InitiatePathValidation(udpAddr)
+	h.pathChallenge = challenge
+	if err != nil {
 		// Do not silently swallow: a failure to start validation means
 		// the address migration is not being verified.
 		flog("parseInboundPacket", logger.Fields{"new_addr": udpAddr.String()}).WithError(err).Warn("failed to initiate path validation for migrated address")
