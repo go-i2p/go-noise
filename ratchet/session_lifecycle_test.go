@@ -199,7 +199,6 @@ func TestNewSession_LateReply(t *testing.T) {
 			got, _, _, err := alice.DecryptGarlicMessage(reply)
 			require.NoError(t, err)
 			assert.Equal(t, []byte("reply"), got)
-			assertNSRTagIndexLen(t, alice, 0, "reply tags left after the reply")
 		})
 	}
 }
@@ -227,4 +226,70 @@ func TestNewSession_PendingLimits(t *testing.T) {
 	send()
 	assert.Len(t, session.pendingNS, 1)
 	assertNSRTagIndexLen(t, alice, nsrTagsetMin)
+}
+
+// TestNewSessionReply_AfterFirst verifies that the replies following the first
+// one are read, to any New Session, and leave the session as it is.
+func TestNewSessionReply_AfterFirst(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	_, laterBob := createLinkedManagers(t)
+	laterBob.ourPrivateKey, laterBob.ourPublicKey = bob.ourPrivateKey, bob.ourPublicKey
+	destHash := types.SHA256(bob.ourPublicKey[:])
+
+	reply := func(from *SessionManager, text string) []byte {
+		ns, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("hello")))
+		require.NoError(t, err)
+		_, _, peer, err := from.DecryptGarlicMessage(ns)
+		require.NoError(t, err)
+		msg, err := from.EncryptNewSessionReply(*peer, []byte(text))
+		require.NoError(t, err)
+		return msg
+	}
+	read := func(msg []byte, want string) {
+		got, _, _, err := alice.DecryptGarlicMessage(msg)
+		require.NoError(t, err)
+		assert.Equal(t, []byte(want), got)
+	}
+
+	first, second := reply(bob, "first"), reply(laterBob, "second")
+	read(first, "first")
+	read(second, "second")
+
+	es, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("existing")))
+	require.NoError(t, err)
+	_, _, peer, err := bob.DecryptGarlicMessage(es)
+	require.NoError(t, err)
+	assert.Nil(t, peer)
+}
+
+// TestNewSessionReply_Window verifies that reply tags stay registered ahead of a
+// peer that keeps replying, and are dropped once the New Session is too old.
+func TestNewSessionReply_Window(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	destHash := types.SHA256(bob.ourPublicKey[:])
+	ns, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, mustBuildNSPayload(t, []byte("hello")))
+	require.NoError(t, err)
+	_, _, peer, err := bob.DecryptGarlicMessage(ns)
+	require.NoError(t, err)
+
+	hs := bob.sessions[*peer].handshakeState
+	for i := 0; i < 5*nsrTagsetMax; i++ {
+		if i > 0 && i%nsrTagsetMax == 0 {
+			hs.nsrTags.generated = 0 // other routers keep replying
+		}
+		msg, err := bob.EncryptNewSessionReply(*peer, []byte("reply"))
+		require.NoError(t, err)
+		if i%3 == 1 {
+			continue // lost
+		}
+		_, _, _, err = alice.DecryptGarlicMessage(msg)
+		require.NoError(t, err, "reply %d", i)
+	}
+
+	session := firstSession(t, alice)
+	require.Len(t, session.pendingNS, 1)
+	session.pendingNS[0].sentAt = time.Now().Add(-nsrPendingTimeout - time.Second)
+	assert.Zero(t, alice.CleanupExpiredSessions())
+	assertNSRTagIndexLen(t, alice, 0)
+	assert.Empty(t, session.pendingNSRs)
 }

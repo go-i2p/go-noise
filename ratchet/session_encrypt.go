@@ -198,7 +198,7 @@ func (sm *SessionManager) addInitiatorNSLocked(session *Session, hs *noiseHandsh
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
-	sm.dropOldNSLocked(session)
+	sm.dropOldNSLocked(session, maxPendingNS-1)
 	if err := sm.registerNSRTagLocked(session, hs); err != nil {
 		return oops.Wrapf(err, "failed to register NSR tag for retransmitted NS")
 	}
@@ -208,13 +208,13 @@ func (sm *SessionManager) addInitiatorNSLocked(session *Session, hs *noiseHandsh
 	return nil
 }
 
-// dropOldNSLocked makes room for another New Session by forgetting the ones too
-// old to be answered, or the oldest when there are maxPendingNS. The peer may
-// answer any of them, so the newest must always be kept.
+// dropOldNSLocked forgets the New Sessions too old to be answered, and the oldest
+// ones beyond keep. The peer may answer any of them, so the newest must always be
+// kept.
 //
 // Must be called with sm.mu (write) and session.mu held.
-func (sm *SessionManager) dropOldNSLocked(session *Session) {
-	drop := max(0, len(session.pendingNS)-maxPendingNS+1)
+func (sm *SessionManager) dropOldNSLocked(session *Session, keep int) {
+	drop := max(0, len(session.pendingNS)-keep)
 	for drop < len(session.pendingNS) && time.Since(session.pendingNS[drop].sentAt) > sm.pendingSessionTimeout {
 		drop++
 	}

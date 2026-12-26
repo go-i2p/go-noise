@@ -183,7 +183,8 @@ type Session struct {
 	// state. Overwriting it meant at most one NSR could ever be accepted, so a
 	// lost first NSR left the session unusable (audit finding R-08).
 	pendingNSRs map[[8]byte]*noiseHandshakeState
-	// pendingNS lists the messages behind pendingNSRs, oldest first.
+	// pendingNS lists the messages behind pendingNSRs, oldest first. They outlive
+	// the first reply, because the peer may have sent more.
 	pendingNS []pendingNS
 
 	// sendKeyID is the current send-direction DH ratchet key ID.

@@ -1676,7 +1676,8 @@ func TestEncryptNewSessionReply_UsesReturnedSessionHash(t *testing.T) {
 //     tag, which is generated from a TagSet for the session" (ecies.md §"1g) New
 //     Session Reply format") and §"Parameters" fixes that set at "NSR tagset size:
 //     12 tsmin and tsmax".
-//   - After receiving the NSR, the index is emptied for that session.
+//   - After receiving the NSR, its tag is consumed and the window is refilled for
+//     the replies that may still follow.
 //   - The initiator's nsrTag field on the session is cleared.
 func TestNSRTag_RegisteredAndConsumedOnReceipt(t *testing.T) {
 	initiator, responder := createLinkedManagers(t)
@@ -1702,7 +1703,10 @@ func TestNSRTag_RegisteredAndConsumedOnReceipt(t *testing.T) {
 	_, _, _, err = initiator.DecryptGarlicMessage(nsrMsg)
 	require.NoError(t, err)
 
-	assertNSRTagIndexLen(t, initiator, 0, "After receiving NSR, nsrTagIndex should be empty")
+	assertNSRTagIndexLen(t, initiator, nsrTagsetMin, "After receiving NSR, a full reply window should be registered")
+	initiator.mu.RLock()
+	assert.NotContains(t, initiator.nsrTagIndex, [8]byte(nsrMsg[:8]), "The used NSR tag should be consumed")
+	initiator.mu.RUnlock()
 
 	// Initiator session should also have nsrTag cleared
 	session := requireSessionByHash(t, initiator, destHash)
@@ -2629,6 +2633,9 @@ func TestCleanupExpiredSessions_ConcurrentWithPartialNSR(t *testing.T) {
 	wg.Wait()
 
 	// Invariant: regardless of race outcome, nsrTagIndex must not have stale entries.
+	// A session that survived keeps its reply window until the NS times out.
+	time.Sleep(alice.pendingSessionTimeout)
+	alice.CleanupExpiredSessions()
 	alice.mu.RLock()
 	nsrTagIndexLen := len(alice.nsrTagIndex)
 	alice.mu.RUnlock()

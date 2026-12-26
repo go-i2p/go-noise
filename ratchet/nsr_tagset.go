@@ -73,6 +73,10 @@ func (t *nsrTagset) nextTag() ([8]byte, error) {
 			With("max", nsrTagsetMax).
 			Errorf("NSR tag set exhausted after %d replies (tsmax %d)", t.generated, nsrTagsetMax)
 	}
+	return t.generateTag()
+}
+
+func (t *nsrTagset) generateTag() ([8]byte, error) {
 	tag, err := t.ratchet.GenerateNextTag()
 	if err != nil {
 		return [8]byte{}, oops.Wrapf(err, "failed to generate NSR tag")
@@ -96,15 +100,9 @@ func (t *nsrTagset) peekTags(count int) ([][8]byte, error) {
 	if count <= 0 {
 		return nil, nil
 	}
-	if t.generated+count > nsrTagsetMax {
-		count = nsrTagsetMax - t.generated
-	}
-	if count <= 0 {
-		return nil, nil
-	}
 	tags := make([][8]byte, 0, count)
 	for i := 0; i < count; i++ {
-		tag, err := t.nextTag()
+		tag, err := t.generateTag()
 		if err != nil {
 			return nil, err
 		}
