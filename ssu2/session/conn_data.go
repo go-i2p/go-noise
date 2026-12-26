@@ -113,7 +113,6 @@ func (h *SSU2Conn) wireDataCallbacks() {
 
 	cbs := h.dataHandler.getCallbacks()
 
-	// Warn if signature verification callbacks are not configured.
 	h.warnMissingSignatureVerifiers(&cbs)
 
 	h.addInternalCallbacks(&cbs)
@@ -176,36 +175,35 @@ func (h *SSU2Conn) wrapNewTokenCallback(cbs *DataHandlerCallbacks) {
 	}
 }
 
-// warnMissingSignatureVerifiers logs warnings for unset signature verifiers.
+// warnMissingSignatureVerifiers logs unset signature verifiers.
 //
 // Per ssu2.rst, PeerTest / RelayRequest / RelayResponse / RelayIntro
 // signatures MUST be verified before the block is acted on. The handlers are
 // therefore fail-closed: when a signature is present but no verifier callback
 // is registered, the block is rejected (VERIFIER_MISSING) rather than
-// processed. This warning is emitted early so an operator learns at session
-// setup — not on the first inbound signed block — that those features cannot
-// function until the router layer registers the verifiers.
+// processed. The router layer may register them after the handshake, so this is
+// not a warning.
 func (h *SSU2Conn) warnMissingSignatureVerifiers(cbs *DataHandlerCallbacks) {
 	if cbs.VerifyPeerTestSignature == nil {
-		flog("warnMissingSignatureVerifiers").Warn("PeerTest signature verifier not configured; signature verification will be SKIPPED for peer test messages")
+		flog("warnMissingSignatureVerifiers").Debug("PeerTest signature verifier not configured; rejecting peer test messages")
 	}
 	if cbs.VerifyRelayRequestSignature == nil {
-		flog("warnMissingSignatureVerifiers").Warn("RelayRequest signature verifier not configured; signature verification will be SKIPPED for relay requests")
+		flog("warnMissingSignatureVerifiers").Debug("RelayRequest signature verifier not configured; rejecting relay requests")
 	}
 	if cbs.VerifyRelayResponseSignature == nil {
-		flog("warnMissingSignatureVerifiers").Warn("RelayResponse signature verifier not configured; signature verification will be SKIPPED for signed relay responses")
+		flog("warnMissingSignatureVerifiers").Debug("RelayResponse signature verifier not configured; rejecting signed relay responses")
 	}
 	if cbs.VerifyRelayIntroSignature == nil {
-		flog("warnMissingSignatureVerifiers").Warn("RelayIntro signature verifier not configured; signature verification will be SKIPPED for relay intros")
+		flog("warnMissingSignatureVerifiers").Debug("RelayIntro signature verifier not configured; rejecting relay intros")
 	}
-	// Warn about missing application-level dispatch callbacks: these are the
+	// Also log missing application-level dispatch callbacks: these are the
 	// handlers that actually implement NAT detection and relay coordination.
 	// Without them the respective blocks are silently dropped after verification.
 	if cbs.OnPeerTest == nil {
-		flog("warnMissingSignatureVerifiers").Warn("OnPeerTest callback not configured; peer test blocks will be silently dropped (NAT detection will not function)")
+		flog("warnMissingSignatureVerifiers").Debug("OnPeerTest callback not configured; peer test blocks will be silently dropped (NAT detection will not function)")
 	}
 	if cbs.OnRelayRequest == nil {
-		flog("warnMissingSignatureVerifiers").Warn("OnRelayRequest callback not configured; relay request blocks will be silently dropped (relay coordination will not function)")
+		flog("warnMissingSignatureVerifiers").Debug("OnRelayRequest callback not configured; relay request blocks will be silently dropped (relay coordination will not function)")
 	}
 }
 

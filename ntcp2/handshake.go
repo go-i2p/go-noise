@@ -185,7 +185,7 @@ func (c *Conn) Handshake(ctx context.Context) (retErr error) {
 			"remote":     raw.RemoteAddr().String(),
 			"elapsed_ms": time.Since(hsStart).Milliseconds(),
 			"err":        err.Error(),
-		}).Warn("NTCP2 handshake failed")
+		}).Debug("NTCP2 handshake failed")
 		// ntcp2.rst §"Session Request" / §"Session Created": on any AEAD, DH,
 		// replay or key-validation failure the peer "must halt further message
 		// processing and close the connection without responding. This should be
@@ -561,7 +561,7 @@ func receiveResponderMsg2(cfg *Config, nc *noise.NoiseConn, hsDeadline time.Time
 			"event":      "msg2_read_failed",
 			"elapsed_ms": time.Since(t2).Milliseconds(),
 			"err":        err.Error(),
-		}).Warn("NTCP2 initiator: msg2 read failed")
+		}).Debug("NTCP2 initiator: msg2 read failed")
 		return err
 	}
 	// Debug-level breadcrumb for interop diagnostics. Redacted for anonymity.

@@ -1317,16 +1317,17 @@ func (h *SSU2Conn) applyNegotiatedPadding() {
 	h.pushNegotiatedPaddingToModifier(negotiated)
 }
 
-// logOptionsNegotiationWarnings logs warnings when options negotiation is one-sided.
+// logOptionsNegotiationWarnings logs when options negotiation is one-sided. This
+// is normal: Java I2P and i2pd don't send an Options block.
 func (h *SSU2Conn) logOptionsNegotiationWarnings(localOpts, peerOpts *OptionsParams) {
 	h.remoteAddrLock.RLock()
 	remoteAddrStr := h.remoteAddr.String()
 	h.remoteAddrLock.RUnlock()
 
 	if localOpts != nil && peerOpts == nil {
-		flog("logOptionsNegotiationWarnings", logger.Fields{"side": "local_only", "peer": remoteAddrStr}).Warn("Options negotiation one-sided: local options set but peer did not send Options block")
+		flog("logOptionsNegotiationWarnings", logger.Fields{"side": "local_only", "peer": remoteAddrStr}).Debug("Options negotiation one-sided: local options set but peer did not send Options block")
 	} else if localOpts == nil && peerOpts != nil {
-		flog("logOptionsNegotiationWarnings", logger.Fields{"side": "peer_only", "peer": remoteAddrStr}).Warn("Options negotiation one-sided: peer sent Options but no local options configured")
+		flog("logOptionsNegotiationWarnings", logger.Fields{"side": "peer_only", "peer": remoteAddrStr}).Debug("Options negotiation one-sided: peer sent Options but no local options configured")
 	}
 }
 
