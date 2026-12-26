@@ -170,6 +170,60 @@ func TestReceiveWindow_OutOfOrder_BaseStaysOnGap(t *testing.T) {
 	assertRecvWindowBase(t, session, uint32(3), "base should reach 3 after all gaps filled")
 }
 
+// TestReceiveWindow_LostMessages verifies that messages that never arrive do not
+// stop the window.
+func TestReceiveWindow_LostMessages(t *testing.T) {
+	for name, lost := range map[string]func(i int) bool{
+		"one":        func(i int) bool { return i == 5 },
+		"early run":  func(i int) bool { return i >= 1 && i < 20 },
+		"one in ten": func(i int) bool { return i%10 == 3 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			alice, bob := createLinkedManagers(t)
+			destHash := mustBootstrapSession(t, alice, bob)
+
+			for i := 0; i < 3000; i++ {
+				enc, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, []byte("message"))
+				require.NoError(t, err)
+				if lost(i) {
+					continue
+				}
+				_, _, _, err = bob.DecryptGarlicMessage(enc)
+				require.NoError(t, err, "message %d", i)
+			}
+
+			session := firstSession(t, bob)
+			assert.LessOrEqual(t, len(session.recvKeyCache), recvWindowSize+2*tagWindowMax)
+			assert.LessOrEqual(t, len(session.pendingTags), recvWindowSize+2*tagWindowMax)
+			assert.Equal(t, len(session.pendingTags), len(bob.tagIndex))
+		})
+	}
+}
+
+// TestReceiveWindow_LateMessage verifies that a message up to recvWindowSize
+// behind the newest one is still accepted.
+func TestReceiveWindow_LateMessage(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	destHash := mustBootstrapSession(t, alice, bob)
+
+	late := make(map[int][]byte)
+	for i := 0; i < 400; i++ {
+		enc, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, []byte("message"))
+		require.NoError(t, err)
+		if i == 200 || i == 399-recvWindowSize {
+			late[i] = enc
+			continue
+		}
+		_, _, _, err = bob.DecryptGarlicMessage(enc)
+		require.NoError(t, err, "message %d", i)
+	}
+
+	_, _, _, err := bob.DecryptGarlicMessage(late[399-recvWindowSize])
+	require.NoError(t, err)
+	_, _, _, err = bob.DecryptGarlicMessage(late[200])
+	require.Error(t, err, "older than the window")
+}
+
 // TestReceiveWindow_RandomOrder tests correctness with a pseudo-random delivery
 // order for a batch of messages that fits within the tag window.
 func TestReceiveWindow_RandomOrder(t *testing.T) {

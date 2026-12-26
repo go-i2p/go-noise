@@ -556,6 +556,8 @@ func (sm *SessionManager) decryptExistingSession(
 		// of times on long-lived sessions.
 		windowEnd = session.recvFillMark + recvWindowSize
 	}
+	// Every tag we registered needs its key, also when the base is far behind.
+	windowEnd = max(windowEnd, session.nextRecvTagCounter)
 	if err := fillRecvKeyCache(session, windowEnd); err != nil {
 		return nil, [8]byte{}, 0, 0, err
 	}
@@ -589,6 +591,7 @@ func (sm *SessionManager) decryptExistingSession(
 	// tagset has already consumed its key inside decryptPrevTagset.
 	if !fromPrevTagset {
 		delete(session.recvKeyCache, usedCounter)
+		slideRecvWindow(session, usedCounter)
 		for session.recvWindowBase < session.recvFillMark {
 			if _, stillPending := session.recvKeyCache[session.recvWindowBase]; stillPending {
 				break
@@ -869,6 +872,7 @@ func tryRetiredTagset(prev *prevRecvTagset, session *Session, sessionTag [8]byte
 	if windowEnd < prev.windowBase {
 		windowEnd = prev.fillMark + recvWindowSize
 	}
+	windowEnd = max(windowEnd, counter+1)
 	if counter < prev.windowBase || counter >= windowEnd {
 		return nil, 0, 0, false
 	}

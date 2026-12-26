@@ -261,7 +261,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 		// the message in the current chain").
 		usedTags := session.usedRecvTags
 		target := targetTagWindowSize(usedTags, session.recvTagsetIndex)
-		stillNeeded := target - len(session.pendingTags)
+		stillNeeded := target - tagsAhead(session)
 		if stillNeeded <= 0 {
 			session.mu.Unlock()
 			return // already full; another goroutine may have replenished already
@@ -287,7 +287,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 		sm.installGeneratedTagsLocked(session, newTags)
 		usedTags = session.usedRecvTags
 		target = targetTagWindowSize(usedTags, session.recvTagsetIndex)
-		remaining := target - len(session.pendingTags)
+		remaining := target - tagsAhead(session)
 		session.mu.Unlock()
 		sm.mu.Unlock()
 
@@ -301,7 +301,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 	session.mu.Lock()
 	finalUsed := session.usedRecvTags
 	finalTarget := targetTagWindowSize(finalUsed, session.recvTagsetIndex)
-	finalRemaining := finalTarget - len(session.pendingTags)
+	finalRemaining := finalTarget - tagsAhead(session)
 	session.mu.Unlock()
 
 	if finalRemaining > 0 {
@@ -360,9 +360,11 @@ func (sm *SessionManager) installGeneratedTagsLocked(session *Session, newTags [
 	if session.recvTagCounter == nil {
 		session.recvTagCounter = make(map[[8]byte]uint32)
 	}
+	sm.dropStaleTagsLocked(session)
 	target := targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex)
+	ahead := tagsAhead(session)
 	for _, tc := range newTags {
-		if len(session.pendingTags) >= target {
+		if ahead >= target {
 			// Another goroutine may have already replenished; stop early.
 			break
 		}
@@ -371,6 +373,7 @@ func (sm *SessionManager) installGeneratedTagsLocked(session *Session, newTags [
 			continue
 		}
 		session.pendingTags = append(session.pendingTags, tc.tag)
+		ahead++
 		sm.tagIndex[tc.tag] = session
 		sm.tagCounterIndex[tc.tag] = tc.counter
 		session.recvTagCounter[tc.tag] = tc.counter
