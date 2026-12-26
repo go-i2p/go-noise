@@ -255,6 +255,8 @@ func (h *SSU2Conn) sendSessionRequest() (*SSU2Packet, error) {
 	if err != nil {
 		return nil, oops.Wrapf(err, "failed to create SessionRequest")
 	}
+	// §"Tokens": "Tokens may only be used once".
+	h.forgetSavedToken()
 
 	if err := h.installBothHeaderKeys(); err != nil {
 		return nil, err
@@ -1224,6 +1226,17 @@ func (h *SSU2Conn) savedTokenOption() []SessionRequestCreateOption {
 		return nil
 	}
 	return []SessionRequestCreateOption{sessionRequestRetryTokenOption(token)}
+}
+
+// forgetSavedToken removes the token saved for this peer, if any.
+func (h *SSU2Conn) forgetSavedToken() {
+	if h.config.SessionTokens == nil {
+		return
+	}
+	h.remoteAddrLock.RLock()
+	dest := h.remoteAddr
+	h.remoteAddrLock.RUnlock()
+	h.config.SessionTokens.Delete(h.localUDPAddr(), dest)
 }
 
 // localUDPAddr returns the underlying socket's local UDP endpoint, which a

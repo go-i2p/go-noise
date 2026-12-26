@@ -72,9 +72,7 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 	// session to this peer is available to the next Session Request
 	// (ssu2.md §"Tokens": "A token sent in a New Token block in an established
 	// session may be used in a subsequent connection").
-	if config.SessionTokens == nil || config.SessionTokens == l.sessionTokens {
-		config.SessionTokens = l.sessionTokens
-	}
+	config.SessionTokens = l.sessionTokens
 
 	conn, err := NewSSU2Conn(
 		l.underlying,
