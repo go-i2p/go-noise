@@ -122,6 +122,10 @@ func (s *Session) responseDue(now time.Time) bool {
 type ResponseOwed struct {
 	// SessionTag identifies the session the host must send on.
 	SessionTag [8]byte
+	// PeerHash is the hash the session is stored under, and PeerKey the peer's
+	// static key. [SessionManager.EncryptGarlicMessage] takes both.
+	PeerHash [32]byte
+	PeerKey  [32]byte
 	// Kinds lists every unanswered receipt, for logging.
 	Kinds []string
 	// OverdueBy is how far past the deadline the obligation is.
@@ -144,18 +148,20 @@ func (sm *SessionManager) SweepResponses() []ResponseOwed {
 	var due []ResponseOwed
 
 	sm.mu.RLock()
-	sessions := make([]*Session, 0, len(sm.sessions))
-	for _, session := range sm.sessions {
-		sessions = append(sessions, session)
+	sessions := make(map[[32]byte]*Session, len(sm.sessions))
+	for hash, session := range sm.sessions {
+		sessions[hash] = session
 	}
 	sm.mu.RUnlock()
 
-	for _, session := range sessions {
+	for hash, session := range sessions {
 		session.mu.Lock()
 		if session.responseDue(now) {
 			tag := session.recvTagForResponse()
 			due = append(due, ResponseOwed{
 				SessionTag: tag,
+				PeerHash:   hash,
+				PeerKey:    session.RemotePublicKey,
 				Kinds:      append([]string(nil), session.response.kinds...),
 				OverdueBy:  now.Sub(session.response.deadline),
 			})
