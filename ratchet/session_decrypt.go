@@ -85,6 +85,7 @@ func (sm *SessionManager) tryDecryptExisting(msgTag [8]byte, encryptedGarlic []b
 		sm.replenishTagWindowOutsideLock(session)
 	}
 	if err == nil {
+		sm.extendRetiredTagset(session, ackTagSetID, usedCounter)
 		sm.processDecryptedESBlocks(session, plaintext, usedCounter, ackTagSetID)
 		plaintext = stripECIESControlBlocks(plaintext)
 	}
@@ -628,7 +629,7 @@ func (sm *SessionManager) decryptExistingSession(
 	// Spec ref: ecies.md §"DH RATCHET MESSAGE FLOW" - "(repeat until tag
 	// received on new tagset)".
 	if session.recvDir != nil && session.recvDir.owed &&
-		session.recvTagSetID == session.recvDir.receiveTagSetID() {
+		ackTagSetID == session.recvDir.receiveTagSetID() {
 		session.recvDir.owed = false
 	}
 

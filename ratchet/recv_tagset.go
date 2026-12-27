@@ -53,6 +53,7 @@ type prevRecvTagset struct {
 	// window for this tagset.
 	windowBase uint32
 	fillMark   uint32
+	nextTag    uint32
 	keyCache   map[uint32][32]byte
 }
 
@@ -84,6 +85,7 @@ func (s *Session) archiveRecvTagset() {
 		tags:       s.pendingTags,
 		windowBase: s.recvWindowBase,
 		fillMark:   s.recvFillMark,
+		nextTag:    s.nextRecvTagCounter,
 		keyCache:   s.recvKeyCache,
 	}
 	s.retiredRecv = s.retiredRecv.append(retired, maxRetainedRecvTagsets)
@@ -96,6 +98,40 @@ func (s *Session) archiveRecvTagset() {
 	s.recvWindowBase = 0
 	s.recvFillMark = 0
 	s.recvKeyCache = nil
+}
+
+// extendRetiredTagset keeps a full look-ahead on a retired tag set that is still in
+// use. The peer stays on it until our reverse key arrives, however long that takes.
+func (sm *SessionManager) extendRetiredTagset(session *Session, tagSetID uint16, counter uint32) {
+	session.mu.Lock()
+	current := tagSetID == session.recvTagSetID
+	session.mu.Unlock()
+	if current {
+		return
+	}
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	for _, retired := range session.retiredRecv {
+		if retired.tagSetID != tagSetID {
+			continue
+		}
+		for retired.nextTag <= counter+tagWindowMax {
+			tag, err := retired.tagRatchet.GenerateNextTag()
+			if err != nil {
+				return
+			}
+			if _, taken := sm.tagIndex[tag]; !taken {
+				sm.tagIndex[tag] = session
+				sm.tagCounterIndex[tag] = retired.nextTag
+				retired.tagCounter[tag] = retired.nextTag
+				retired.tags = append(retired.tags, tag)
+			}
+			retired.nextTag++
+		}
+	}
 }
 
 // expireRecvTagsets drops every retained inbound tagset whose grace period has

@@ -534,6 +534,38 @@ func TestNextKeyExchange_PreviousTagsetStillDecrypts(t *testing.T) {
 	assert.True(t, found, "the tag used by the in-flight message must stay routable on the retired tagset")
 }
 
+// TestNextKeyExchange_BusySession sends one way without waiting for the replies, as in
+// a download. All messages must stay readable while the tag set changes.
+func TestNextKeyExchange_BusySession(t *testing.T) {
+	sender, receiver := createLinkedManagers(t)
+	destHash, sessionHash := mustBootstrapSessionWithHash(t, sender, receiver)
+	senderSession := lookupSessionByHash(t, sender, destHash)
+
+	const inFlight = 500
+	var replies [][]byte
+	for i := range nextKeyTagThreshold + 2*inFlight {
+		enc, err := sender.EncryptGarlicMessage(destHash, receiver.ourPublicKey, []byte("data"))
+		require.NoError(t, err)
+		_, _, _, err = receiver.DecryptGarlicMessage(enc)
+		require.NoError(t, err, "message %d", i)
+
+		if i%4 == 2 {
+			reply, err := receiver.EncryptGarlicMessage(sessionHash, sender.ourPublicKey, []byte("ack"))
+			require.NoError(t, err)
+			replies = append(replies, reply)
+		}
+		if len(replies) > inFlight/4 {
+			_, _, _, err = sender.DecryptGarlicMessage(replies[0])
+			require.NoError(t, err)
+			replies = replies[1:]
+		}
+	}
+
+	senderSession.mu.Lock()
+	defer senderSession.mu.Unlock()
+	assert.Equal(t, uint16(1), senderSession.sendTagSetID)
+}
+
 // ============================================================================
 // Rotation trigger
 // ============================================================================
