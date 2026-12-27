@@ -612,6 +612,36 @@ func TestWriteFramed_MultiFrameSplit(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to encrypt frame")
 }
 
+func TestReadFrame(t *testing.T) {
+	initiator, responder := setupHandshakedPair(t)
+	defer initiator.Close()
+	defer responder.Close()
+
+	first, second := bytes.Repeat([]byte{1}, 3000), []byte("second frame")
+	for _, payload := range [][]byte{first, second} {
+		_, err := initiator.Write(payload)
+		require.NoError(t, err)
+	}
+
+	// The rest of a frame that Read did not return comes first.
+	buf := make([]byte, 1000)
+	n, err := responder.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, 1000, n)
+
+	frame, err := responder.ReadFrame()
+	require.NoError(t, err)
+	assert.Equal(t, first[n:], frame)
+
+	frame, err = responder.ReadFrame()
+	require.NoError(t, err)
+	assert.Equal(t, second, frame)
+
+	responder.broken.Store(true)
+	_, err = responder.ReadFrame()
+	assert.Error(t, err)
+}
+
 func TestReadFramed_BufferRemainder(t *testing.T) {
 	p := newPipedNTCP2Conn(t)
 

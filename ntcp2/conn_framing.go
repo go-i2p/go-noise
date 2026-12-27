@@ -40,23 +40,8 @@ const FrameLengthFieldSize = 2
 //
 // See [I2P Spec: NTCP2](https://github.com/i2p/i2p.www/blob/master/i2p2www/spec/ntcp2.rst) for details.
 func (nc *Conn) Read(b []byte) (int, error) {
-	if nc.broken.Load() {
-		flog("NTCP2Conn.Read").Warn("Read attempted on broken NTCP2 connection")
-		return 0, oops.
-			Code("CONNECTION_BROKEN").
-			In("ntcp2").
-			Errorf("connection is broken due to previous framing error (SipHash state desynchronized)")
-	}
-	// Reject all data-phase reads until the handshake has completed and
-	// the SipHash cipher state has been installed. Without this guard a
-	// caller can drive readDirect() before cipher keys are set, which
-	// either forwards plaintext bytes from the handshake stream or
-	// operates on an uninitialised cipher state.
-	if !nc.established.Load() {
-		return 0, oops.
-			Code("NOT_ESTABLISHED").
-			In("ntcp2").
-			Errorf("NTCP2 handshake not completed")
+	if err := nc.guardRead(); err != nil {
+		return 0, err
 	}
 	if nc.lengthObfuscator.Load() == nil {
 		return nc.readDirect(b)
@@ -70,6 +55,51 @@ func (nc *Conn) Read(b []byte) (int, error) {
 	return nc.readFramed(b)
 }
 
+// ReadFrame returns the decrypted payload of the next data-phase frame. The
+// slice has the size of the payload and belongs to the caller, so no buffer
+// for the largest possible frame is held while waiting. Plaintext left over
+// from an earlier Read is returned first.
+func (nc *Conn) ReadFrame() ([]byte, error) {
+	if err := nc.guardRead(); err != nil {
+		return nil, err
+	}
+	if nc.lengthObfuscator.Load() == nil {
+		return nil, oops.
+			Code("NOT_FRAMED").
+			In("ntcp2").
+			Errorf("NTCP2 length obfuscation is not active")
+	}
+	nc.readMu.Lock()
+	defer nc.readMu.Unlock()
+	if pending := nc.readBuffer; len(pending) > 0 {
+		nc.readBuffer = nil
+		return pending, nil
+	}
+	return nc.nextFrame()
+}
+
+func (nc *Conn) guardRead() error {
+	if nc.broken.Load() {
+		flog("NTCP2Conn.Read").Warn("Read attempted on broken NTCP2 connection")
+		return oops.
+			Code("CONNECTION_BROKEN").
+			In("ntcp2").
+			Errorf("connection is broken due to previous framing error (SipHash state desynchronized)")
+	}
+	// Reject all data-phase reads until the handshake has completed and
+	// the SipHash cipher state has been installed. Without this guard a
+	// caller can drive readDirect() before cipher keys are set, which
+	// either forwards plaintext bytes from the handshake stream or
+	// operates on an uninitialised cipher state.
+	if !nc.established.Load() {
+		return oops.
+			Code("NOT_ESTABLISHED").
+			In("ntcp2").
+			Errorf("NTCP2 handshake not completed")
+	}
+	return nil
+}
+
 // readDirect delegates directly to the underlying NoiseConn for unframed reads.
 // Per the io.Reader contract, returns both the bytes read and any error.
 // Errors from NoiseConn are returned directly without re-wrapping, since
@@ -80,36 +110,14 @@ func (nc *Conn) readDirect(b []byte) (int, error) {
 	return n, err
 }
 
-// readFramed reads an NTCP2 data-phase frame with SipHash length deobfuscation.
+// readFramed reads an NTCP2 data-phase frame into the caller's buffer.
 func (nc *Conn) readFramed(b []byte) (int, error) {
-	// Step 1: Enforce nonce exhaustion guard before touching framing state.
-	if err := nc.guardNonce(nc.readNonce, "read"); err != nil {
-		return 0, err
-	}
-
-	slm := nc.lengthObfuscator.Load()
-	underlying := nc.noiseConn.Underlying()
-
-	// Step 2: Read and deobfuscate the SipHash-protected frame length.
-	frameLen, err := nc.readObfuscatedFrameLength(underlying, slm)
+	plaintext, err := nc.nextFrame()
 	if err != nil {
 		return 0, err
 	}
 
-	// Step 3: Read exact ciphertext bytes and decrypt via Noise state.
-	plaintext, err := nc.readAndDecryptFrame(underlying, frameLen)
-	if err != nil {
-		return 0, err
-	}
-
-	// Step 4: Apply PhaseData inbound modifiers to decrypted payload.
-	// Apply PhaseData modifier chain after decryption (e.g., strip NTCP2 AEAD padding).
-	plaintext, err = nc.applyInboundModifier(plaintext)
-	if err != nil {
-		return 0, err
-	}
-
-	// Step 5: Copy plaintext to caller and buffer any overflow.
+	// Copy plaintext to caller and buffer any overflow.
 	n := nc.bufferPlaintext(b, plaintext)
 
 	// Zero the original Decrypt output so sensitive plaintext does not linger
@@ -118,19 +126,49 @@ func (nc *Conn) readFramed(b []byte) (int, error) {
 	// Note: bufferPlaintext deep-copies the overflow into readBuffer, so zeroing
 	// plaintext here is safe and does not affect the buffered remainder.
 	clear(plaintext)
+	return n, nil
+}
 
-	// Step 6: Advance per-frame nonce and emit read diagnostics.
+// nextFrame reads and decrypts one NTCP2 data-phase frame with SipHash length
+// deobfuscation.
+func (nc *Conn) nextFrame() ([]byte, error) {
+	// Step 1: Enforce nonce exhaustion guard before touching framing state.
+	if err := nc.guardNonce(nc.readNonce, "read"); err != nil {
+		return nil, err
+	}
+
+	slm := nc.lengthObfuscator.Load()
+	underlying := nc.noiseConn.Underlying()
+
+	// Step 2: Read and deobfuscate the SipHash-protected frame length.
+	frameLen, err := nc.readObfuscatedFrameLength(underlying, slm)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 3: Read exact ciphertext bytes and decrypt via Noise state.
+	plaintext, err := nc.readAndDecryptFrame(underlying, frameLen)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 4: Apply PhaseData inbound modifiers to decrypted payload.
+	// Apply PhaseData modifier chain after decryption (e.g., strip NTCP2 AEAD padding).
+	plaintext, err = nc.applyInboundModifier(plaintext)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 5: Advance per-frame nonce and emit read diagnostics.
 	nc.readNonce++
 
 	nc.logger.Trace("NTCP2 data read (framed)",
 		"frame_length", frameLen,
 		"plaintext_length", len(plaintext),
-		"bytes_copied", n,
-		"bytes_buffered", len(plaintext)-n,
 		"local_addr", nc.localAddr.String(),
 		"remote_addr", nc.remoteAddr.String())
 
-	return n, nil
+	return plaintext, nil
 }
 
 // readObfuscatedFrameLength reads and deobfuscates the 2-byte SipHash frame length field.
