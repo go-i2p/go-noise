@@ -1758,6 +1758,22 @@ func TestNSRKeys_RatchetsUpdatedAfterNSR(t *testing.T) {
 		"Initiator's TagRatchet must be replaced after receiving NSR")
 }
 
+// TestNSRKeys_ReplaceRootKeys verifies that the first DH ratchet starts from the
+// tag sets of the reply, not from those of the New Session message.
+func TestNSRKeys_ReplaceRootKeys(t *testing.T) {
+	sm := createTestSessionManager(t)
+	session := createTestSession(t, true)
+	keys := nsrSessionKeys{chainKey: [32]byte{1}, keyAB: [32]byte{2}, keyBA: [32]byte{3}}
+	send, _, _, err := deriveDirectionalTagSet(keys.chainKey, keys.keyAB)
+	require.NoError(t, err)
+	recv, _, _, err := deriveDirectionalTagSet(keys.chainKey, keys.keyBA)
+	require.NoError(t, err)
+
+	require.NoError(t, sm.applyNSRKeysToSessionWhileLocked(session, &keys, true))
+	assert.Equal(t, send, session.sendRootKey)
+	assert.Equal(t, recv, session.recvRootKey)
+}
+
 // ============================================================================
 // generateTagWindow — nil RecvTagRatchet
 // ============================================================================
