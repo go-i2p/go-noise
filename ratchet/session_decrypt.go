@@ -498,11 +498,11 @@ func (sm *SessionManager) applyNSRKeysToSessionWhileLocked(session *Session, nsr
 
 	// Each direction gets its own DH_INITIALIZE(chainKey, k) + TagAndKeyGenKeys.
 	// Spec ref: ecies.rst §"Data Phase" — tagset_ab/ba = DH_INITIALIZE(chainKey, k_ab/k_ba).
-	_, sendTagKey, sendSymKey, err := deriveDirectionalTagSet(chainKey, sendKey)
+	sendRootKey, sendTagKey, sendSymKey, err := deriveDirectionalTagSet(chainKey, sendKey)
 	if err != nil {
 		return oops.Wrapf(err, "failed to derive NSR send-direction ratchet keys")
 	}
-	_, recvTagKey, recvSymKey, err := deriveDirectionalTagSet(chainKey, recvKey)
+	recvRootKey, recvTagKey, recvSymKey, err := deriveDirectionalTagSet(chainKey, recvKey)
 	if err != nil {
 		return oops.Wrapf(err, "failed to derive NSR recv-direction ratchet keys")
 	}
@@ -517,7 +517,9 @@ func (sm *SessionManager) applyNSRKeysToSessionWhileLocked(session *Session, nsr
 	}
 	session.pendingTags = nil
 
-	// Install post-handshake ratchets.
+	// Install post-handshake ratchets. The first DH ratchet starts from their root keys.
+	session.sendRootKey = sendRootKey
+	session.recvRootKey = recvRootKey
 	session.SymmetricRatchet = ratchet.NewSymmetricRatchet(sendSymKey)
 	session.TagRatchet = ratchet.NewTagRatchet(sendTagKey)
 	session.RecvSymmetricRatchet = ratchet.NewSymmetricRatchet(recvSymKey)
