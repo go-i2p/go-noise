@@ -85,6 +85,7 @@ func (sm *SessionManager) tryDecryptExisting(msgTag [8]byte, encryptedGarlic []b
 		sm.replenishTagWindowOutsideLock(session)
 	}
 	if err == nil {
+		sm.extendRetiredTagset(session, ackTagSetID, usedCounter)
 		sm.processDecryptedESBlocks(session, plaintext, usedCounter, ackTagSetID)
 		plaintext = stripECIESControlBlocks(plaintext)
 	}
@@ -583,9 +584,6 @@ func (sm *SessionManager) decryptExistingSession(
 	}
 
 	plaintext, usedCounter, found := tryCounterHintDecrypt(session, counterHint, ciphertext, tag, sessionTag, windowEnd)
-	if !found {
-		plaintext, usedCounter, found = scanWindowDecrypt(session, ciphertext, tag, sessionTag, windowEnd)
-	}
 	var fromPrevTagset bool
 	// ackTagSetID is the inbound tag set the message was decrypted on; an Ack
 	// for this message must report that ID (ecies.md §"Ack": "tagsetid ... from
@@ -598,6 +596,10 @@ func (sm *SessionManager) decryptExistingSession(
 		// old tagset after a short time, about 3 minutes".
 		plaintext, usedCounter, ackTagSetID, found = decryptRetiredTagset(session, sessionTag, ciphertext, tag)
 		fromPrevTagset = found
+	}
+	if !found {
+		ackTagSetID = session.recvTagSetID
+		plaintext, usedCounter, found = scanWindowDecrypt(session, ciphertext, tag, sessionTag, windowEnd)
 	}
 	if !found {
 		return nil, [8]byte{}, 0, 0, oops.Errorf(
@@ -630,7 +632,7 @@ func (sm *SessionManager) decryptExistingSession(
 	// Spec ref: ecies.md §"DH RATCHET MESSAGE FLOW" - "(repeat until tag
 	// received on new tagset)".
 	if session.recvDir != nil && session.recvDir.owed &&
-		session.recvTagSetID == session.recvDir.receiveTagSetID() {
+		ackTagSetID == session.recvDir.receiveTagSetID() {
 		session.recvDir.owed = false
 	}
 
