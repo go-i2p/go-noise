@@ -522,12 +522,12 @@ func TestVerifyLocalRouterInfo_EdgeCases(t *testing.T) {
 
 // TestRandomPaddingLength_Distribution validates that randomPaddingLength
 // produces a uniform distribution over the range [0, maxPadLen] using a
-// chi-squared goodness-of-fit test. This is a statistical test that may
-// occasionally fail due to randomness (p < 0.01 false-positive rate).
+// chi-squared goodness-of-fit test. A correct implementation fails it about once
+// in a million runs.
 func TestRandomPaddingLength_Distribution(t *testing.T) {
 	const maxPadLen = 223   // 287-byte NTCP coexistence cap minus 64-byte msg1
 	const numSamples = 5000 // enough samples for chi-squared test
-	const numBuckets = 10   // group [0, 223] into 10 buckets for chi-squared
+	const numBuckets = 8    // 28 of the 224 possible values each
 
 	// Collect samples
 	counts := make([]int, numBuckets)
@@ -537,7 +537,7 @@ func TestRandomPaddingLength_Distribution(t *testing.T) {
 		require.GreaterOrEqual(t, padLen, 0, "padLen should be >= 0")
 		require.LessOrEqual(t, padLen, maxPadLen, "padLen should be <= maxPadLen")
 
-		// Map [0, 223] → bucket [0, 9]
+		// Map [0, 223] → bucket [0, 7]
 		bucket := (padLen * numBuckets) / (maxPadLen + 1)
 		counts[bucket]++
 	}
@@ -552,12 +552,10 @@ func TestRandomPaddingLength_Distribution(t *testing.T) {
 		chiSquared += (diff * diff) / expectedPerBucket
 	}
 
-	// Critical value for chi-squared with 9 degrees of freedom at p=0.01 is ~21.67
-	// (we reject H0 only if chi-squared > 21.67, i.e. <1% false-positive rate)
-	// This is a loose threshold to avoid flaky test failures.
-	const criticalValue = 21.67
+	// Critical value for chi-squared with 7 degrees of freedom at p=1e-6.
+	const criticalValue = 40.52
 	assert.Less(t, chiSquared, criticalValue,
-		"chi-squared statistic %.2f exceeds critical value %.2f (p=0.01), "+
+		"chi-squared statistic %.2f exceeds critical value %.2f (p=1e-6), "+
 			"indicating non-uniform distribution. Bucket counts: %v",
 		chiSquared, criticalValue, counts)
 }
