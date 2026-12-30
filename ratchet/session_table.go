@@ -180,6 +180,18 @@ func (s *Session) peerIsSilent() bool {
 		time.Since(s.Established) > sessionReplaceAge
 }
 
+// holdsTagsBack reports whether the next message should be a New Session, although
+// the peer has answered our first one. If it misses as many Existing Session
+// messages as it looks ahead, it can't read any later one either. A New Session
+// can always be read.
+// Must be called with session.mu held.
+func (s *Session) holdsTagsBack() bool {
+	if !s.isInitiator || s.handshakeState != nil || s.confirmed || s.MessageCounter < unconfirmedBurst {
+		return false
+	}
+	return s.MessageCounter >= tagWindowMin || time.Since(s.lastSent) < unconfirmedInterval
+}
+
 // removeTagFromPendingList removes a consumed tag from the session's pending
 // list. It returns false when the tag belonged to a retained previous inbound
 // tagset (or was not found at all), true when it came from the current tagset's

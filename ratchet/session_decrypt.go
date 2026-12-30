@@ -650,6 +650,7 @@ func (sm *SessionManager) decryptExistingSession(
 		flog("decryptExistingSession", logger.Fields{"counter": usedCounter}).Debug("First inbound ES received; responder may now send ES")
 	}
 
+	session.confirmed = true
 	session.LastUsed = time.Now()
 	session.lastReceived = time.Now()
 	return plaintext, sessionTag, usedCounter, ackTagSetID, nil

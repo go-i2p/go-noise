@@ -293,3 +293,34 @@ func TestNewSessionReply_Window(t *testing.T) {
 	assertNSRTagIndexLen(t, alice, 0)
 	assert.Empty(t, session.pendingNSRs)
 }
+
+// TestUnconfirmedSession_SurvivesLostMessages verifies that a peer that missed
+// everything we sent after its reply can still read what follows, and that we use
+// the session again once it answers.
+func TestUnconfirmedSession_SurvivesLostMessages(t *testing.T) {
+	alice, bob := createLinkedManagers(t)
+	destHash, sessionHash := mustBootstrapSessionWithHash(t, alice, bob)
+	bobPub, alicePub := bob.GetPublicKey(), alice.GetPublicKey()
+	payload := mustBuildNSPayload(t, []byte("hello"))
+	session := requireSessionByHash(t, alice, destHash)
+
+	for range 2 * tagWindowMin {
+		_, err := alice.EncryptGarlicMessage(destHash, bobPub, payload)
+		require.NoError(t, err)
+	}
+	require.Less(t, session.MessageCounter, uint32(tagWindowMin))
+
+	msg, err := alice.EncryptGarlicMessage(destHash, bobPub, payload)
+	require.NoError(t, err)
+	got, _, _, err := bob.DecryptGarlicMessage(msg)
+	require.NoError(t, err)
+	require.Equal(t, payload, got)
+
+	session.lastSent = time.Now().Add(-unconfirmedInterval)
+	mustExchangeES(t, alice, bob, destHash, bobPub, payload)
+	mustExchangeES(t, bob, alice, sessionHash, alicePub, mustBuildNSReplyPayload(t, []byte("reply")))
+	require.Same(t, session, requireSessionByHash(t, alice, destHash))
+	for range 2 * tagWindowMin {
+		mustExchangeES(t, alice, bob, destHash, bobPub, payload)
+	}
+}
