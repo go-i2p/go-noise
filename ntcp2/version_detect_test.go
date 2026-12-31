@@ -1,11 +1,15 @@
 package ntcp2
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,16 +241,14 @@ func TestAccept_DetectsNTCP1AndHandsOff(t *testing.T) {
 	}
 }
 
-func TestAccept_NoDetectorClosesNTCP1(t *testing.T) {
+func TestAccept_NoDetectorRefusesNTCP1(t *testing.T) {
 	cfg := obfuscatedResponderConfig(t)
+	cfg = cfg.WithStaticKey(mustRandomBytes(t, StaticKeySize))
 	ntcp2Ln, tcpAddr := startTestNTCP2Listener(t, cfg)
 
 	accepted := make(chan error, 1)
 	go func() {
-		conn, err := ntcp2Ln.Accept()
-		if conn != nil {
-			conn.Close()
-		}
+		_, err := ntcp2Ln.AcceptWithHandshake(context.Background())
 		accepted <- err
 	}()
 
@@ -257,20 +259,89 @@ func TestAccept_NoDetectorClosesNTCP1(t *testing.T) {
 	_, err = conn.Write(make([]byte, 336))
 	require.NoError(t, err)
 
-	// With no version 1 transport registered, the listener cannot serve the
-	// connection, so it closes it rather than running the NTCP2 handshake on it.
-	deadline := time.Now().Add(3 * time.Second)
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		require.NoError(t, tcp.SetReadDeadline(deadline))
-	}
-	buf := make([]byte, 1)
-	_, err = conn.Read(buf)
-	assert.Error(t, err, "an NTCP1 connection with nowhere to go must be closed")
-
-	require.NoError(t, ntcp2Ln.Close())
 	select {
-	case <-accepted:
-	case <-time.After(3 * time.Second):
-		t.Error("Accept() never resumed")
+	case err := <-accepted:
+		assert.Error(t, err, "the NTCP2 handshake must refuse an NTCP1 connection")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handshake with an NTCP1 peer never ended")
+	}
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	require.Error(t, err, "an NTCP1 connection with nowhere to go must be closed")
+	var netErr net.Error
+	assert.False(t, errors.As(err, &netErr) && netErr.Timeout(), "the connection is still open")
+}
+
+// readCountingListener counts the reads made on the connections it accepts.
+type readCountingListener struct {
+	net.Listener
+	reads atomic.Int32
+}
+
+func (l *readCountingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &readCountingConn{Conn: conn, reads: &l.reads}, nil
+}
+
+type readCountingConn struct {
+	net.Conn
+	reads *atomic.Int32
+}
+
+func (c *readCountingConn) Read(b []byte) (int, error) {
+	c.reads.Add(1)
+	return c.Conn.Read(b)
+}
+
+func TestAccept_NoDetectorDoesNotWaitForFirstBytes(t *testing.T) {
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	counting := &readCountingListener{Listener: tcpLn}
+	ntcp2Ln, err := NewNTCP2Listener(counting, obfuscatedResponderConfig(t))
+	require.NoError(t, err)
+	defer ntcp2Ln.Close()
+
+	silent, err := net.Dial("tcp", tcpLn.Addr().String())
+	require.NoError(t, err)
+	defer silent.Close()
+
+	conn, err := ntcp2Ln.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	assert.Zero(t, counting.reads.Load(), "Accept must not wait for a peer's first bytes")
+}
+
+func TestAccept_HandshakeSeesFirstBytes(t *testing.T) {
+	for name, detector := range map[string]VersionDetector{
+		"without detector": nil,
+		"with detector":    &recordingDetector{connected: make(chan struct{})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTestXKConfigPair(t)
+			ntcp2Ln, tcpAddr := startTestNTCP2Listener(t, p.responderConfig.WithVersionDetector(detector))
+
+			var wg sync.WaitGroup
+			var responderErr error
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				conn, err := ntcp2Ln.AcceptWithHandshake(context.Background())
+				if err != nil {
+					responderErr = err
+					return
+				}
+				conn.Close()
+			}()
+
+			initiator := dialAndHandshakeInitiator(t, tcpAddr.String(), p.initiatorConfig,
+				p.initiatorHash, p.responderHash, &wg, &responderErr)
+			defer initiator.Close()
+			wg.Wait()
+			require.NoError(t, responderErr)
+		})
 	}
 }

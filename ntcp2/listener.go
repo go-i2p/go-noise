@@ -234,10 +234,11 @@ func (nl *Listener) wrapInNTCP2Conn(noiseConn *noise.NoiseConn, remoteAddr *Addr
 // Accept waits for and returns the next connection to the listener that is
 // running NTCP version 2.
 //
-// A connection detected as NTCP version 1 does not produce an error here: it is
-// dispatched to the configured [VersionDetector] (or closed when there is none)
-// and Accept keeps waiting, so an accept loop does not have to know that the two
-// protocol versions share the port.
+// With a [VersionDetector] configured, a connection detected as NTCP version 1
+// does not produce an error here: it is dispatched to the detector and Accept
+// keeps waiting, so an accept loop does not have to know that the two protocol
+// versions share the port. Without one, Accept does not wait for the peer's first
+// bytes, and the handshake refuses an NTCP version 1 peer.
 func (nl *Listener) Accept() (net.Conn, error) {
 	for {
 		if err := nl.validateAcceptState(); err != nil {
@@ -280,18 +281,18 @@ func (nl *Listener) Accept() (net.Conn, error) {
 		// "When published as \"NTCP\", the router must automatically detect the
 		// protocol version for incoming connections."
 		cfg := nl.config.Load()
+		if cfg.VersionDetector == nil {
+			// Reading here would make every other peer wait for this one.
+			return nl.acceptNTCP2Conn(underlying)
+		}
 		initial, proto := nl.detectProtocolVersion(cfg, underlying)
 		if proto == protocolNTCP1 {
 			flog("Accept", logger.Fields{
 				"remote_addr":    underlying.RemoteAddr().String(),
 				"detected_bytes": len(initial),
 			}).Debug("inbound connection detected as NTCP version 1")
-			if cfg.VersionDetector != nil {
-				// The detector takes ownership and must close the connection.
-				cfg.VersionDetector.DetectNTCP1(underlying, initial)
-			} else {
-				underlying.Close()
-			}
+			// The detector takes ownership and must close the connection.
+			cfg.VersionDetector.DetectNTCP1(underlying, initial)
 			continue
 		}
 
