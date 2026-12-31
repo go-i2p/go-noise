@@ -906,6 +906,10 @@ func (h *SSU2Conn) trackPendingPacket(packet *SSU2Packet, plaintext []byte, wire
 		AckOnly:   ackOnly,
 	}
 
+	// Counted first: once the packet is pending, an ACK may release its bytes.
+	if !ackOnly && h.congestionController != nil {
+		h.congestionController.OnPacketSent(wireSize)
+	}
 	h.pendingMutex.Lock()
 	h.pendingPackets[packet.PacketNumber] = entry
 	h.pendingMutex.Unlock()
@@ -917,10 +921,6 @@ func (h *SSU2Conn) trackPendingPacket(packet *SSU2Packet, plaintext []byte, wire
 	tracker := h.migration
 	h.migrationMutex.Unlock()
 	tracker.note(packet.PacketNumber, blocks)
-
-	if !ackOnly && h.congestionController != nil {
-		h.congestionController.OnPacketSent(wireSize)
-	}
 }
 
 // isAckElicitingPayload reports whether the peer acknowledges a packet with this

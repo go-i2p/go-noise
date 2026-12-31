@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/binary"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +77,39 @@ func TestCongestion_ByteAccountingOnSendAndAck(t *testing.T) {
 	assert.Equal(t, 0, conn.congestionController.GetBytesInFlight(),
 		"an acknowledged packet must leave the in-flight total")
 	assert.Equal(t, conn.congestionController.GetCWND(), conn.congestionController.AvailableWindow())
+}
+
+// TestCongestion_AckWhileSending verifies that an ACK handled before the send
+// returns releases the bytes of the packet. Bytes counted only after their release
+// make the window smaller for good.
+func TestCongestion_AckWhileSending(t *testing.T) {
+	conn, underlying := newCCFixture(t, 9034, 9033)
+	pending := func() bool {
+		conn.pendingMutex.RLock()
+		defer conn.pendingMutex.RUnlock()
+		return len(conn.pendingPackets) == 1
+	}
+	cwnd := conn.congestionController.GetCWND()
+	credited := func() bool { return conn.congestionController.GetCWND() > cwnd }
+
+	conn.migrationMutex.Lock() // holds the send once its packet is pending
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sendDataPacket(t, conn, underlying, NewSSU2Block(BlockTypeI2NPMessage, make([]byte, 100)))
+	}()
+	wasPending := assert.Eventually(t, pending, 5*time.Second, time.Millisecond)
+	go func() {
+		defer wg.Done()
+		conn.retireAckedPackets([]uint32{0})
+	}()
+	wasCredited := assert.Eventually(t, credited, 5*time.Second, time.Millisecond)
+	conn.migrationMutex.Unlock()
+	wg.Wait()
+
+	require.True(t, wasPending && wasCredited)
+	assert.Zero(t, conn.congestionController.GetBytesInFlight(), "nothing is pending any more")
 }
 
 // TestCongestion_AckOnlyPacketsAreExempt covers §"Congestion Control": "ACK-only
