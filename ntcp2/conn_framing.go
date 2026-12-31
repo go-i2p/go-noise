@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-i2p/go-noise/handshake"
 	"github.com/go-i2p/go-noise/internal/iobuf"
+	"github.com/go-i2p/go-noise/internal/logutil"
 	"github.com/go-i2p/logger"
 	"github.com/samber/oops"
 )
@@ -162,11 +163,13 @@ func (nc *Conn) nextFrame() ([]byte, error) {
 	// Step 5: Advance per-frame nonce and emit read diagnostics.
 	nc.readNonce++
 
-	nc.logger.Trace("NTCP2 data read (framed)",
-		"frame_length", frameLen,
-		"plaintext_length", len(plaintext),
-		"local_addr", nc.localAddr.String(),
-		"remote_addr", nc.remoteAddr.String())
+	if logutil.Enabled(logger.TraceLevel) {
+		nc.logger.Trace("NTCP2 data read (framed)",
+			"frame_length", frameLen,
+			"plaintext_length", len(plaintext),
+			"local_addr", nc.localAddr.String(),
+			"remote_addr", nc.remoteAddr.String())
+	}
 
 	return plaintext, nil
 }
@@ -190,18 +193,22 @@ func (nc *Conn) readObfuscatedFrameLength(underlying net.Conn, slm *SipHashLengt
 	obfuscatedLen := binary.BigEndian.Uint16(lengthBuf)
 	frameLen := obfuscatedLen ^ mask
 
-	nc.logger.Trace("Frame length deobfuscated",
-		"obfuscated_len", obfuscatedLen,
-		"mask", mask,
-		"frame_len", frameLen,
-		"read_nonce", nc.readNonce,
-		"remote_addr", nc.remoteAddr.String())
+	if logutil.Enabled(logger.TraceLevel) {
+		nc.logger.Trace("Frame length deobfuscated",
+			"obfuscated_len", obfuscatedLen,
+			"mask", mask,
+			"frame_len", frameLen,
+			"read_nonce", nc.readNonce,
+			"remote_addr", nc.remoteAddr.String())
+	}
 
-	nc.logger.Debug("SipHash length deobfuscation",
-		"obfuscated_raw", fmt.Sprintf("0x%04x", obfuscatedLen),
-		"mask", fmt.Sprintf("0x%04x", mask),
-		"result", frameLen,
-		"read_nonce", nc.readNonce)
+	if logutil.Enabled(logger.DebugLevel) {
+		nc.logger.Debug("SipHash length deobfuscation",
+			"obfuscated_raw", fmt.Sprintf("0x%04x", obfuscatedLen),
+			"mask", fmt.Sprintf("0x%04x", mask),
+			"result", frameLen,
+			"read_nonce", nc.readNonce)
+	}
 
 	if err := nc.validateFrameLength(frameLen); err != nil {
 		nc.broken.Store(true)
@@ -556,12 +563,14 @@ func (nc *Conn) writeSingleFrame(b []byte) (int, error) {
 
 	nc.writeNonce++
 
-	nc.logger.Trace("NTCP2 data written (framed)",
-		"plaintext_length", len(b),
-		"encrypted_length", len(encrypted),
-		"frame_length", len(frame),
-		"local_addr", nc.localAddr.String(),
-		"remote_addr", nc.remoteAddr.String())
+	if logutil.Enabled(logger.TraceLevel) {
+		nc.logger.Trace("NTCP2 data written (framed)",
+			"plaintext_length", len(b),
+			"encrypted_length", len(encrypted),
+			"frame_length", len(frame),
+			"local_addr", nc.localAddr.String(),
+			"remote_addr", nc.remoteAddr.String())
+	}
 
 	return len(b), nil
 }

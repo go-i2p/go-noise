@@ -10,6 +10,7 @@ require (
 	github.com/go-i2p/path v0.1.70002-0.20261222003107-85c1dce07055
 	github.com/go-i2p/pool v0.1.70002-0.20261118051347-c9735934f8df
 	github.com/samber/oops v1.23.1
+	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -20,7 +21,6 @@ require (
 	github.com/go-i2p/elgamal v0.1.70001 // indirect
 	github.com/oklog/ulid/v2 v2.1.2 // indirect
 	github.com/samber/lo v1.53.0 // indirect
-	github.com/sirupsen/logrus v1.10.2 // indirect
 	go.opentelemetry.io/otel v1.46.0 // indirect
 	go.opentelemetry.io/otel/trace v1.46.0 // indirect
 	go.step.sm/crypto v0.90.0 // indirect

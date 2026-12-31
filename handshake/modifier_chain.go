@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/go-i2p/go-noise/internal/logutil"
 	"github.com/go-i2p/logger"
 	"github.com/samber/oops"
 )
@@ -55,6 +56,9 @@ func NewModifierChain(name string, modifiers ...HandshakeModifier) *ModifierChai
 
 // logModifyStart emits a debug trace at the start of an Modify* operation.
 func (mc *ModifierChain) logModifyStart(direction string, phase HandshakePhase, dataLen int) {
+	if !logutil.Enabled(logger.DebugLevel) {
+		return
+	}
 	flog("ModifierChain."+direction, logger.Fields{"chain": mc.name, "phase": phase.String(), "data_len": dataLen}).Debug("Applying modifier chain " + direction)
 }
 
