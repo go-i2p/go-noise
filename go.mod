@@ -3,11 +3,11 @@ module github.com/go-i2p/go-noise
 go 1.26.8
 
 require (
-	github.com/go-i2p/common v0.1.70002-0.20261119215643-04ce16da67a0
+	github.com/go-i2p/common v0.1.70002-0.20261229061004-4ad63105f5d8
 	github.com/go-i2p/crypto v0.1.70002-0.20261118201949-96ca77ddd35f
-	github.com/go-i2p/logger v0.1.70001
+	github.com/go-i2p/logger v0.1.70002-0.20261228165033-39d2d370badd
 	github.com/go-i2p/noise v1.1.70001-0.20261118202026-19560feb154e
-	github.com/go-i2p/path v0.1.70002-0.20261221235522-54ef939f5a12
+	github.com/go-i2p/path v0.1.70002-0.20261222003107-85c1dce07055
 	github.com/go-i2p/pool v0.1.70002-0.20261118051347-c9735934f8df
 	github.com/samber/oops v1.23.1
 	github.com/stretchr/testify v1.12.1
