@@ -222,6 +222,9 @@ type SSU2Conn struct {
 	pendingPackets map[uint32]*PendingPacket
 	pendingMutex   sync.RWMutex
 
+	// pendingAdded wakes retransmitLoop when the first packet becomes pending.
+	pendingAdded chan struct{}
+
 	// Deadlines
 	readDeadline  time.Time
 	writeDeadline time.Time
@@ -706,6 +709,7 @@ func assembleSSU2Conn(
 		resendQueue:          make(chan *SSU2Packet, 1024),
 		recvQueue:            make(chan *SSU2Packet, 64),
 		pendingPackets:       make(map[uint32]*PendingPacket),
+		pendingAdded:         make(chan struct{}, 1),
 		lastActivity:         time.Now(),
 		readsOwnSocket:       true, // default for dial paths; responders set to false
 	}

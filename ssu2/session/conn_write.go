@@ -407,8 +407,14 @@ func (h *SSU2Conn) retransmitLoop() {
 	defer ticker.Stop()
 
 	for {
+		// Without pending packets, sleep until trackPendingPacket adds one.
+		var tick <-chan time.Time
+		if h.hasPendingPackets() {
+			tick = ticker.C
+		}
 		select {
-		case <-ticker.C:
+		case <-h.pendingAdded:
+		case <-tick:
 			// I2P-004: retransmitExpired walks pendingPackets, whose contents derive
 			// from remote input; a panic in this unrecovered goroutine would kill the
 			// router. recoverTick skips one tick instead.
@@ -416,6 +422,20 @@ func (h *SSU2Conn) retransmitLoop() {
 		case <-h.closeChan:
 			return
 		}
+	}
+}
+
+// hasPendingPackets reports whether any sent packet is unacknowledged.
+func (h *SSU2Conn) hasPendingPackets() bool {
+	h.pendingMutex.RLock()
+	defer h.pendingMutex.RUnlock()
+	return len(h.pendingPackets) > 0
+}
+
+func (h *SSU2Conn) wakeRetransmitLoop() {
+	select {
+	case h.pendingAdded <- struct{}{}:
+	default: // a wake-up is already on its way
 	}
 }
 
@@ -908,7 +928,11 @@ func (h *SSU2Conn) trackPendingPacket(packet *SSU2Packet, plaintext []byte, wire
 
 	h.pendingMutex.Lock()
 	h.pendingPackets[packet.PacketNumber] = entry
+	first := len(h.pendingPackets) == 1
 	h.pendingMutex.Unlock()
+	if first {
+		defer h.wakeRetransmitLoop() // after the bytes are counted as in flight
+	}
 
 	// ssu2.md §"Multiple Sessions": an unacknowledged outbound I2NP message must
 	// survive the session it was queued on when that session is superseded by a
