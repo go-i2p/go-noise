@@ -172,11 +172,10 @@ type Config struct {
 	// identifies as NTCP version 1, so a router published as "NTCP" can serve both
 	// protocol versions from one listener. See ntcp2.md §"Version Detection".
 	//
-	// Detection itself always runs on a responder: "When published as \"NTCP\", the
-	// router must automatically detect the protocol version for incoming
-	// connections." Only the disposition of a version-1 connection is optional —
-	// with a nil detector the listener closes it, because this package implements
-	// NTCP2 only.
+	// "When published as \"NTCP\", the router must automatically detect the protocol
+	// version for incoming connections." Detection runs inside Accept and only with
+	// a detector set. With a nil detector every connection goes to the NTCP2
+	// handshake, which refuses a version-1 peer.
 	//
 	// Shared across all responder connections using this config (typically
 	// instantiated once per listener). Initiator connections ignore this field.
@@ -535,7 +534,7 @@ func (nc *Config) WithFailureTracker(tracker FailureTracker) *Config {
 // WithVersionDetector sets the handler for inbound connections that version
 // detection identifies as NTCP version 1.
 //
-// An NTCP2-only listener can pass nil and simply have such connections closed; a
+// An NTCP2-only listener can pass nil and have the handshake refuse them; a
 // router published as "NTCP" that also runs an NTCP version 1 transport registers
 // it so the legacy connection is handed over instead of rejected. The detector
 // takes ownership of the connection and must close it.
