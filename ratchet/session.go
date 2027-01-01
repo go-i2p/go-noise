@@ -226,6 +226,9 @@ type Session struct {
 	// While this flag is true, encryptExistingSession will reject outbound ES.
 	// It is cleared when the first inbound ES message is successfully decrypted.
 	awaitingFirstES bool
+	// confirmed is set once an Existing Session message arrived from the peer.
+	// It sends none before it has received one of ours.
+	confirmed bool
 }
 
 // createSession initializes a new Session with ratchet state from derived keys.

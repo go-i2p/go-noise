@@ -38,6 +38,11 @@ const (
 	// Spec ref: ecies.rst §"Parameters" — ES tagset 0 size: tsmin=24.
 	tagWindowMin = 24
 
+	// unconfirmedBurst is how many Existing Session messages we send at once before
+	// the peer confirms the session with one of its own. The peer can only read
+	// tagWindowMin of them as long as none arrives, so the others are held back.
+	unconfirmedBurst = tagWindowMin / 2
+
 	// tagWindowMax is the maximum number of pre-generated tags per session.
 	// The spec suggests 160, but Java I2P uses 320 (MAX_RCV_WINDOW_ES) and i2pd
 	// 800. If the peer loses more messages in a row than we look ahead, we can't
@@ -118,6 +123,9 @@ const (
 	// Java I2P uses 2 min (SESSION_REPLACE_AGE); i2pd uses 2 min (RESTART_TIMEOUT).
 	// We follow the spec value of 3 minutes.
 	sessionReplaceAge = 3 * time.Minute
+
+	// unconfirmedInterval is how often one of the messages held back is sent.
+	unconfirmedInterval = 500 * time.Millisecond
 
 	// peerSilenceTimeout is how long we keep sending on a session without hearing
 	// from the peer before opening a new one. i2pd uses the same value
