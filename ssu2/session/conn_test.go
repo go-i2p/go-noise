@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"net"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,9 @@ type mockPacketConn struct {
 	readChan     chan mockPacket
 	writeChan    chan mockPacket
 	localAddr    net.Addr
-	closed       bool
+	closed       chan struct{}
+	closeOnce    sync.Once
+	mu           sync.Mutex // protects readDeadline
 	readDeadline time.Time
 }
 
@@ -70,19 +73,25 @@ func newMockPacketConn(localAddr net.Addr) *mockPacketConn {
 		readChan:  make(chan mockPacket, 10),
 		writeChan: make(chan mockPacket, 10),
 		localAddr: localAddr,
+		closed:    make(chan struct{}),
 	}
 }
 
 func (m *mockPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	if m.closed {
+	select {
+	case <-m.closed:
 		return 0, nil, net.ErrClosed
+	default:
 	}
 
 	// Respect read deadline
+	m.mu.Lock()
+	deadline := m.readDeadline
+	m.mu.Unlock()
 	var timer *time.Timer
 	var timerChan <-chan time.Time
-	if !m.readDeadline.IsZero() {
-		timeout := time.Until(m.readDeadline)
+	if !deadline.IsZero() {
+		timeout := time.Until(deadline)
 		if timeout <= 0 {
 			return 0, nil, &net.OpError{Op: "read", Net: "udp", Err: &timeoutError{}}
 		}
@@ -92,10 +101,9 @@ func (m *mockPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	}
 
 	select {
-	case packet, ok := <-m.readChan:
-		if !ok {
-			return 0, nil, net.ErrClosed
-		}
+	case <-m.closed:
+		return 0, nil, net.ErrClosed
+	case packet := <-m.readChan:
 		if packet.err != nil {
 			return 0, nil, packet.err
 		}
@@ -107,19 +115,23 @@ func (m *mockPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 }
 
 func (m *mockPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	if m.closed {
+	select {
+	case <-m.closed:
 		return 0, net.ErrClosed
+	default:
 	}
 	data := make([]byte, len(p))
 	copy(data, p)
-	m.writeChan <- mockPacket{data: data, addr: addr}
-	return len(p), nil
+	select {
+	case m.writeChan <- mockPacket{data: data, addr: addr}:
+		return len(p), nil
+	case <-m.closed:
+		return 0, net.ErrClosed
+	}
 }
 
 func (m *mockPacketConn) Close() error {
-	m.closed = true
-	close(m.readChan)
-	close(m.writeChan)
+	m.closeOnce.Do(func() { close(m.closed) })
 	return nil
 }
 
@@ -132,7 +144,9 @@ func (m *mockPacketConn) SetDeadline(t time.Time) error {
 }
 
 func (m *mockPacketConn) SetReadDeadline(t time.Time) error {
+	m.mu.Lock()
 	m.readDeadline = t
+	m.mu.Unlock()
 	return nil
 }
 
