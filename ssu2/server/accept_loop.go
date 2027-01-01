@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-i2p/go-noise/internal/logutil"
 	"github.com/go-i2p/logger"
 	"github.com/samber/oops"
 )
@@ -179,7 +180,9 @@ func (l *SSU2Listener) handleIncomingPacket(data []byte, remoteAddr *net.UDPAddr
 			}).Error("recovered from panic processing inbound packet; dropping packet")
 		}
 	}()
-	flog("handleIncomingPacket", logger.Fields{"remote_addr": remoteAddr.String(), "data_len": len(data)}).Debug("handleIncomingPacket: processing received packet")
+	if logutil.Enabled(logger.DebugLevel) {
+		flog("handleIncomingPacket", logger.Fields{"remote_addr": remoteAddr.String(), "data_len": len(data)}).Debug("handleIncomingPacket: processing received packet")
+	}
 	packet, ok := l.parseInboundPacket(data, remoteAddr)
 	if !ok {
 		return

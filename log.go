@@ -5,7 +5,8 @@ import (
 	"github.com/go-i2p/logger"
 )
 
-var (
-	flog = logutil.MakePackageLogger("noise")
-	log  = logger.GetGoI2PLogger()
-)
+var log = logger.GetGoI2PLogger()
+
+func flog(fn string, fields ...logger.Fields) *logger.Entry {
+	return logutil.Entry("noise", fn, fields)
+}
