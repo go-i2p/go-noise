@@ -23,6 +23,20 @@ func advanceRatchets(session *Session) (messageKey [32]byte, sessionTag [8]byte,
 		return [32]byte{}, [8]byte{}, err
 	}
 
+	// Leave number 0 of every tag set unused, which looks like a lost message. If
+	// number 1 overtakes it, i2pd can't read it: RatchetTagSet::GetSymmKey does not
+	// keep key 0 when it derives a later one first.
+	if session.MessageCounter == 0 {
+		if _, _, err := nextKeyAndTag(session); err != nil {
+			return [32]byte{}, [8]byte{}, err
+		}
+		session.MessageCounter++
+	}
+	return nextKeyAndTag(session)
+}
+
+// nextKeyAndTag returns the key and tag of the next message number.
+func nextKeyAndTag(session *Session) (messageKey [32]byte, sessionTag [8]byte, err error) {
 	messageKey, err = deriveMessageKey(session)
 	if err != nil {
 		return [32]byte{}, [8]byte{}, err

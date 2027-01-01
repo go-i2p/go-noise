@@ -21,6 +21,53 @@ func assertRecvWindowBase(t *testing.T, session *Session, expected uint32, msgAn
 	assert.Equal(t, expected, base, msgAndArgs...)
 }
 
+// consumeFirstNumber moves the window past number 0, which senders leave unused.
+func consumeFirstNumber(session *Session) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	delete(session.recvKeyCache, 0)
+	session.recvWindowBase = 1
+}
+
+// TestFirstMessageNumberUnused verifies that the first message of a tag set carries
+// number 1. i2pd can't read number 0 if number 1 arrives before it.
+func TestFirstMessageNumberUnused(t *testing.T) {
+	encrypt := func(from, to *SessionManager, hash [32]byte) []byte {
+		enc, err := from.EncryptGarlicMessage(hash, to.ourPublicKey, []byte("message"))
+		require.NoError(t, err)
+		return enc
+	}
+	decrypt := func(by *SessionManager, enc []byte) {
+		_, _, _, err := by.DecryptGarlicMessage(enc)
+		require.NoError(t, err)
+	}
+	alice, bob := createLinkedManagers(t)
+	destHash, sessionHash := mustBootstrapSessionWithHash(t, alice, bob)
+	session := lookupSessionByHash(t, alice, destHash)
+
+	for tagSetID := range uint16(3) {
+		require.Equal(t, tagSetID, session.sendTagSetID)
+		var messages [2][]byte
+		for i := range messages {
+			messages[i] = encrypt(alice, bob, destHash)
+			bob.mu.RLock()
+			number, known := bob.tagCounterIndex[[8]byte(messages[i][:8])]
+			bob.mu.RUnlock()
+			require.True(t, known)
+			assert.Equal(t, uint32(i+1), number, "tag set %d", tagSetID)
+		}
+		for _, i := range []int{1, 0} {
+			decrypt(bob, messages[i])
+		}
+
+		session.mu.Lock()
+		session.usedTags = nextKeyTagThreshold
+		session.mu.Unlock()
+		decrypt(bob, encrypt(alice, bob, destHash))
+		decrypt(alice, encrypt(bob, alice, sessionHash))
+	}
+}
+
 // ============================================================================
 // Receive Window Tests
 // ============================================================================
@@ -124,14 +171,15 @@ func TestReceiveWindow_BaseAdvances(t *testing.T) {
 	// ES counters are 0-based (ecies.rst "Existing Session Inputs": the nonce
 	// "Starts at 0"; Java RatchetTagSet _lastKey starts at -1 then ++).
 	assertRecvWindowBase(t, session, uint32(0), "initial recvWindowBase should be 0")
+	consumeFirstNumber(session)
 
 	for i := 1; i < n; i++ {
 		_, _, _, decErr := receiver.DecryptGarlicMessage(encrypted[i])
 		require.NoError(t, decErr, "decrypt message %d", i)
 	}
 
-	// encrypted[1..n-1] carry ES counters 0..n-2, so the base lands on n-1.
-	assertRecvWindowBase(t, session, uint32(n-1), "recvWindowBase should be %d after %d ES messages", n-1, n-1)
+	// encrypted[1..n-1] carry ES counters 1..n-1, so the base lands on n.
+	assertRecvWindowBase(t, session, uint32(n), "recvWindowBase should be %d after %d ES messages", n, n-1)
 }
 
 // TestReceiveWindow_OutOfOrder_BaseAdvancesOnlyAfterGap verifies that the
@@ -149,25 +197,26 @@ func TestReceiveWindow_OutOfOrder_BaseStaysOnGap(t *testing.T) {
 	session := receiver.tagIndex[msgTag]
 	receiver.mu.RUnlock()
 	require.NotNil(t, session)
+	consumeFirstNumber(session)
 
-	// Deliver encrypted[3] (ES counter 2) — skipping counters 0 and 1.
+	// Deliver encrypted[3] (ES counter 3) — skipping counters 1 and 2.
 	_, _, _, err := receiver.DecryptGarlicMessage(encrypted[3])
 	require.NoError(t, err)
 
-	assertRecvWindowBase(t, session, uint32(0), "base must not advance past pending gap")
+	assertRecvWindowBase(t, session, uint32(1), "base must not advance past pending gap")
 
-	// Now deliver counter 0.
+	// Now deliver counter 1.
 	_, _, _, err = receiver.DecryptGarlicMessage(encrypted[1])
 	require.NoError(t, err)
 
-	assertRecvWindowBase(t, session, uint32(1), "base should advance to 1 after filling counter 0")
+	assertRecvWindowBase(t, session, uint32(2), "base should advance to 2 after filling counter 1")
 
-	// Deliver counter 1 to plug the gap fully; counter 2 was already consumed,
-	// so the base runs on to 3.
+	// Deliver counter 2 to plug the gap fully; counter 3 was already consumed,
+	// so the base runs on to 4.
 	_, _, _, err = receiver.DecryptGarlicMessage(encrypted[2])
 	require.NoError(t, err)
 
-	assertRecvWindowBase(t, session, uint32(3), "base should reach 3 after all gaps filled")
+	assertRecvWindowBase(t, session, uint32(4), "base should reach 4 after all gaps filled")
 }
 
 // TestReceiveWindow_LostMessages verifies that messages that never arrive do not
@@ -203,7 +252,7 @@ func TestReceiveWindow_LostMessages(t *testing.T) {
 // TestReceiveWindow_LostRun verifies that a session survives as many lost
 // messages in a row as it does in Java I2P.
 func TestReceiveWindow_LostRun(t *testing.T) {
-	for received, lost := range map[int]int{0: 23, 50: 48, 200: 123, 1000: 319} {
+	for received, lost := range map[int]int{0: 22, 50: 48, 200: 123, 1000: 319} {
 		t.Run(fmt.Sprintf("after %d messages", received), func(t *testing.T) {
 			alice, bob := createLinkedManagers(t)
 			destHash := mustBootstrapSession(t, alice, bob)
