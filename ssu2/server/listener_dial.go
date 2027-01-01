@@ -177,8 +177,10 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 	case <-ctx.Done():
 		// Context cancelled before SessCreateHeaderKey was derived.
 		l.pendingOutbound.Remove(sourceConnID)
-		conn.Close()
+		// The handshake ends with ctx too. Closing erases the keys it works with,
+		// so wait for it first.
 		<-hsErrCh
+		conn.Close()
 		return nil, oops.Wrapf(ctx.Err(), "context cancelled before SessCreateHeaderKey was available")
 	case hsErr := <-hsErrCh:
 		// Handshake finished (failed) before we got the key signal.
@@ -247,8 +249,8 @@ func (l *SSU2Listener) DialSSU2ViaListener(ctx context.Context, remoteAddr *net.
 		case <-ctx.Done():
 			// Context cancelled mid-handshake (after the first key install).
 			l.pendingOutbound.Remove(sourceConnID)
-			conn.Close()
 			<-hsErrCh
+			conn.Close()
 			return nil, oops.Wrapf(ctx.Err(), "context cancelled during outbound SSU2 handshake")
 		}
 	}
